@@ -1,0 +1,268 @@
+//! Ön plan servisi (arka planda çalma) ve medya bildirimi.
+//!
+//! APK'daki minik `com.ugur.ahenk.CalmaServisi` sınıfı (elle üretilmiş DEX) yalnızca
+//! `onStartCommand` geldiğinde buradaki `native_komut` fonksiyonunu çağırır; bildirimin
+//! kurulması, düğme işlemleri ve servis yaşam döngüsü tamamen Rust tarafında.
+
+use std::ffi::c_void;
+use std::sync::atomic::{AtomicBool, Ordering::*};
+use std::sync::Mutex;
+
+use jni::objects::{Global, JClass, JObject, JString, JValue};
+use jni::sys::{jclass, jobject};
+use jni::{jni_sig, jni_str, Env, JavaVM, NativeMethod};
+
+static CLASS: Mutex<Option<Global<JClass<'static>>>> = Mutex::new(None);
+static SERVICE: Mutex<Option<Global<JObject<'static>>>> = Mutex::new(None);
+static RUNNING: AtomicBool = AtomicBool::new(false);
+
+const CHANNEL: &str = "ahenk_calma";
+const IC_BILDIRIM: i32 = 0x7f01_0001;
+const IC_PLAY: i32 = 0x0108_0024;
+const IC_PAUSE: i32 = 0x0108_0023;
+const IC_NEXT: i32 = 0x0108_0022;
+const IC_PREV: i32 = 0x0108_0025;
+const IC_CLOSE: i32 = 0x0108_0038;
+
+fn vm() -> JavaVM {
+    let ctx = ndk_context::android_context();
+    unsafe { JavaVM::from_raw(ctx.vm().cast()) }
+}
+
+fn run<R>(what: &str, f: impl for<'j> FnOnce(&mut Env<'j>) -> jni::errors::Result<R>) -> Option<R> {
+    let r = vm().attach_current_thread(|env: &mut Env<'_>| {
+        let r = f(env);
+        if env.exception_check() {
+            env.exception_describe();
+            env.exception_clear();
+        }
+        r
+    });
+    match r {
+        Ok(v) => Some(v),
+        Err(e) => {
+            log::warn!("{what}: {e:?}");
+            None
+        }
+    }
+}
+
+fn activity<'j>(env: &mut Env<'j>) -> JObject<'j> {
+    let raw = ndk_context::android_context().context() as jobject;
+    unsafe { JObject::from_raw(env, raw) }
+}
+
+/// android_main başında çağrılır: servis sınıfını uygulama sınıf yükleyicisiyle bul,
+/// yerel metodu kaydet.
+pub fn init() {
+    if CLASS.lock().unwrap().is_some() {
+        return;
+    }
+    run("servis init", |env| {
+        let act = activity(env);
+        let cl = env.call_method(&act, jni_str!("getClassLoader"), jni_sig!("()Ljava/lang/ClassLoader;"), &[])?.l()?;
+        let name = env.new_string("com.ugur.ahenk.CalmaServisi")?;
+        let cls = env.call_method(&cl, jni_str!("loadClass"), jni_sig!("(Ljava/lang/String;)Ljava/lang/Class;"), &[(&name).into()])?.l()?;
+        let cls: JClass = unsafe { JClass::from_raw(env, cls.into_raw()) };
+        let methods = [unsafe {
+            NativeMethod::from_raw_parts(
+                jni_str!("nativeKomut"),
+                jni_str!("(Landroid/app/Service;Landroid/content/Intent;)V"),
+                native_komut as *mut c_void,
+            )
+        }];
+        unsafe { env.register_native_methods(&cls, &methods)? };
+        let g = env.new_global_ref(&cls)?;
+        *CLASS.lock().unwrap() = Some(g);
+        std::mem::forget(act);
+        log::info!("CalmaServisi kaydedildi");
+        Ok(())
+    });
+}
+
+extern "system" fn native_komut(_env: *mut jni::sys::JNIEnv, _cls: jclass, svc: jobject, intent: jobject) {
+    let action = run("nativeKomut", |env| {
+        let svc_o = unsafe { JObject::from_raw(env, svc) };
+        let g = env.new_global_ref(&svc_o)?;
+        *SERVICE.lock().unwrap() = Some(g);
+        RUNNING.store(true, Relaxed);
+        let mut action = None;
+        if !intent.is_null() {
+            let it = unsafe { JObject::from_raw(env, intent) };
+            let a = env.call_method(&it, jni_str!("getAction"), jni_sig!("()Ljava/lang/String;"), &[])?.l()?;
+            if !a.is_null() {
+                let s: JString = unsafe { JString::from_raw(env, a.into_raw()) };
+                action = Some(s.try_to_string(env)?);
+            }
+        }
+        Ok(action)
+    })
+    .flatten();
+    if let Some(c) = crate::core::try_core() {
+        match action.as_deref() {
+            Some("ahenk.OYNAT") => c.toggle(),
+            Some("ahenk.SONRAKI") => c.next(),
+            Some("ahenk.ONCEKI") => c.prev(),
+            Some("ahenk.KAPAT") => {
+                c.close_playback();
+                stop();
+                return;
+            }
+            _ => {}
+        }
+        // startForeground 5 sn içinde çağrılmalı: hemen bildirim kur
+        let (title, text, playing) = c.notification_info();
+        let playing = match action.as_deref() {
+            Some("ahenk.OYNAT") => !playing,
+            _ => playing,
+        };
+        post(&title, &text, playing);
+    } else {
+        post("Ahenk", "", false);
+    }
+}
+
+pub fn is_running() -> bool {
+    RUNNING.load(Relaxed)
+}
+
+/// Çalma başladığında servisi başlat
+pub fn start() {
+    if RUNNING.load(Relaxed) {
+        return;
+    }
+    let cls = CLASS.lock().unwrap();
+    let Some(cls) = cls.as_ref() else { return };
+    run("servis başlat", |env| {
+        let act = activity(env);
+        let intent = env.new_object(
+            jni_str!("android/content/Intent"),
+            jni_sig!("(Landroid/content/Context;Ljava/lang/Class;)V"),
+            &[(&act).into(), JValue::Object(cls.as_obj())],
+        )?;
+        env.call_method(&act, jni_str!("startForegroundService"), jni_sig!("(Landroid/content/Intent;)Landroid/content/ComponentName;"), &[(&intent).into()])?;
+        std::mem::forget(act);
+        Ok(())
+    });
+}
+
+/// Uzun süre duraklatılınca servisi ve bildirimi kaldır
+pub fn stop() {
+    let svc = SERVICE.lock().unwrap().take();
+    RUNNING.store(false, Relaxed);
+    if let Some(s) = svc {
+        run("servis durdur", |env| {
+            env.call_method(s.as_obj(), jni_str!("stopForeground"), jni_sig!("(I)V"), &[JValue::Int(1)])?;
+            env.call_method(s.as_obj(), jni_str!("stopSelf"), jni_sig!("()V"), &[])?;
+            Ok(())
+        });
+    }
+}
+
+fn pending_service<'j>(env: &mut Env<'j>, svc: &JObject<'j>, cls: &JObject<'_>, action: &str, req: i32) -> jni::errors::Result<JObject<'j>> {
+    let intent = env.new_object(
+        jni_str!("android/content/Intent"),
+        jni_sig!("(Landroid/content/Context;Ljava/lang/Class;)V"),
+        &[svc.into(), JValue::Object(cls)],
+    )?;
+    let a = env.new_string(action)?;
+    env.call_method(&intent, jni_str!("setAction"), jni_sig!("(Ljava/lang/String;)Landroid/content/Intent;"), &[(&a).into()])?;
+    // FLAG_IMMUTABLE | FLAG_UPDATE_CURRENT
+    env.call_static_method(
+        jni_str!("android/app/PendingIntent"),
+        jni_str!("getService"),
+        jni_sig!("(Landroid/content/Context;ILandroid/content/Intent;I)Landroid/app/PendingIntent;"),
+        &[svc.into(), JValue::Int(req), (&intent).into(), JValue::Int(0x0400_0000 | 0x0800_0000)],
+    )?
+    .l()
+}
+
+fn action<'j>(env: &mut Env<'j>, svc: &JObject<'j>, cls: &JObject<'_>, icon: i32, title: &str, act: &str, req: i32) -> jni::errors::Result<JObject<'j>> {
+    let pi = pending_service(env, svc, cls, act, req)?;
+    let ic = env
+        .call_static_method(
+            jni_str!("android/graphics/drawable/Icon"),
+            jni_str!("createWithResource"),
+            jni_sig!("(Landroid/content/Context;I)Landroid/graphics/drawable/Icon;"),
+            &[svc.into(), JValue::Int(icon)],
+        )?
+        .l()?;
+    let t = env.new_string(title)?;
+    let b = env.new_object(
+        jni_str!("android/app/Notification$Action$Builder"),
+        jni_sig!("(Landroid/graphics/drawable/Icon;Ljava/lang/CharSequence;Landroid/app/PendingIntent;)V"),
+        &[(&ic).into(), (&t).into(), (&pi).into()],
+    )?;
+    env.call_method(&b, jni_str!("build"), jni_sig!("()Landroid/app/Notification$Action;"), &[])?.l()
+}
+
+/// Bildirimi kur / güncelle (startForeground her çağrıda bildirimi yeniler)
+pub fn post(title: &str, text: &str, playing: bool) {
+    let svc = SERVICE.lock().unwrap();
+    let cls = CLASS.lock().unwrap();
+    let (Some(svc), Some(cls)) = (svc.as_ref(), cls.as_ref()) else { return };
+    run("bildirim", |env| {
+        let s = env.new_local_ref(svc.as_obj())?;
+        let c: &JObject = cls.as_obj();
+        // kanal
+        let nm_name = env.new_string("notification")?;
+        let nm = env.call_method(&s, jni_str!("getSystemService"), jni_sig!("(Ljava/lang/String;)Ljava/lang/Object;"), &[(&nm_name).into()])?.l()?;
+        let cid = env.new_string(CHANNEL)?;
+        let cname = env.new_string("Çalan şarkı")?;
+        let ch = env.new_object(
+            jni_str!("android/app/NotificationChannel"),
+            jni_sig!("(Ljava/lang/String;Ljava/lang/CharSequence;I)V"),
+            &[(&cid).into(), (&cname).into(), JValue::Int(2)],
+        )?;
+        env.call_method(&ch, jni_str!("setShowBadge"), jni_sig!("(Z)V"), &[JValue::Bool(false)])?;
+        env.call_method(&nm, jni_str!("createNotificationChannel"), jni_sig!("(Landroid/app/NotificationChannel;)V"), &[(&ch).into()])?;
+        // builder
+        let b = env.new_object(
+            jni_str!("android/app/Notification$Builder"),
+            jni_sig!("(Landroid/content/Context;Ljava/lang/String;)V"),
+            &[(&s).into(), (&cid).into()],
+        )?;
+        let t = env.new_string(title)?;
+        let x = env.new_string(text)?;
+        env.call_method(&b, jni_str!("setSmallIcon"), jni_sig!("(I)Landroid/app/Notification$Builder;"), &[JValue::Int(IC_BILDIRIM)])?;
+        env.call_method(&b, jni_str!("setContentTitle"), jni_sig!("(Ljava/lang/CharSequence;)Landroid/app/Notification$Builder;"), &[(&t).into()])?;
+        env.call_method(&b, jni_str!("setContentText"), jni_sig!("(Ljava/lang/CharSequence;)Landroid/app/Notification$Builder;"), &[(&x).into()])?;
+        env.call_method(&b, jni_str!("setOngoing"), jni_sig!("(Z)Landroid/app/Notification$Builder;"), &[JValue::Bool(playing)])?;
+        env.call_method(&b, jni_str!("setShowWhen"), jni_sig!("(Z)Landroid/app/Notification$Builder;"), &[JValue::Bool(false)])?;
+        env.call_method(&b, jni_str!("setOnlyAlertOnce"), jni_sig!("(Z)Landroid/app/Notification$Builder;"), &[JValue::Bool(true)])?;
+        env.call_method(&b, jni_str!("setVisibility"), jni_sig!("(I)Landroid/app/Notification$Builder;"), &[JValue::Int(1)])?;
+        env.call_method(&b, jni_str!("setColor"), jni_sig!("(I)Landroid/app/Notification$Builder;"), &[JValue::Int(0xFFFF8A5Cu32 as i32)])?;
+        // bildirime dokununca uygulamayı aç
+        let pm = env.call_method(&s, jni_str!("getPackageManager"), jni_sig!("()Landroid/content/pm/PackageManager;"), &[])?.l()?;
+        let pkg = env.new_string("com.ugur.ahenk")?;
+        let launch = env.call_method(&pm, jni_str!("getLaunchIntentForPackage"), jni_sig!("(Ljava/lang/String;)Landroid/content/Intent;"), &[(&pkg).into()])?.l()?;
+        if !launch.is_null() {
+            let pi = env
+                .call_static_method(
+                    jni_str!("android/app/PendingIntent"),
+                    jni_str!("getActivity"),
+                    jni_sig!("(Landroid/content/Context;ILandroid/content/Intent;I)Landroid/app/PendingIntent;"),
+                    &[(&s).into(), JValue::Int(0), (&launch).into(), JValue::Int(0x0400_0000 | 0x0800_0000)],
+                )?
+                .l()?;
+            env.call_method(&b, jni_str!("setContentIntent"), jni_sig!("(Landroid/app/PendingIntent;)Landroid/app/Notification$Builder;"), &[(&pi).into()])?;
+        }
+        // düğmeler
+        let a1 = action(env, &s, c, IC_PREV, "Önceki", "ahenk.ONCEKI", 1)?;
+        let a2 = if playing { action(env, &s, c, IC_PAUSE, "Duraklat", "ahenk.OYNAT", 2)? } else { action(env, &s, c, IC_PLAY, "Çal", "ahenk.OYNAT", 2)? };
+        let a3 = action(env, &s, c, IC_NEXT, "Sonraki", "ahenk.SONRAKI", 3)?;
+        let a4 = action(env, &s, c, IC_CLOSE, "Kapat", "ahenk.KAPAT", 4)?;
+        for a in [&a1, &a2, &a3, &a4] {
+            env.call_method(&b, jni_str!("addAction"), jni_sig!("(Landroid/app/Notification$Action;)Landroid/app/Notification$Builder;"), &[a.into()])?;
+        }
+        let ms = env.new_object(jni_str!("android/app/Notification$MediaStyle"), jni_sig!("()V"), &[])?;
+        let arr = env.new_int_array(3)?;
+        arr.set_region(env, 0, &[0, 1, 2])?;
+        env.call_method(&ms, jni_str!("setShowActionsInCompactView"), jni_sig!("([I)Landroid/app/Notification$MediaStyle;"), &[(&arr).into()])?;
+        env.call_method(&b, jni_str!("setStyle"), jni_sig!("(Landroid/app/Notification$Style;)Landroid/app/Notification$Builder;"), &[(&ms).into()])?;
+        let n = env.call_method(&b, jni_str!("build"), jni_sig!("()Landroid/app/Notification;"), &[])?.l()?;
+        // FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK = 2
+        env.call_method(&s, jni_str!("startForeground"), jni_sig!("(ILandroid/app/Notification;I)V"), &[JValue::Int(1), (&n).into(), JValue::Int(2)])?;
+        Ok(())
+    });
+}

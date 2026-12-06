@@ -1,0 +1,803 @@
+//! Uygulamanın beyni: kitaplık, kuyruk, çalma modları (Sıralı / Karışık / Akış),
+//! Hızlı Tur, istatistikler ve kalıcı durum. UI'dan bağımsız bir "orkestra şefi"
+//! iş parçacığı sayesinde ekran kapalıyken de sıradaki parça seçilir.
+
+use std::collections::{HashMap, HashSet};
+use std::fs;
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicU64, Ordering::*};
+use std::sync::mpsc::{channel, Receiver};
+use std::sync::{Arc, Mutex, OnceLock, RwLock};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+use crate::engine::{Cmd, Engine, Event, Spec};
+use crate::library::{self, Track};
+
+pub const SKIM_SECS: f64 = 15.0;
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Mode {
+    Sirali,
+    Karisik,
+    Akis,
+}
+
+impl Mode {
+    pub fn name(self) -> &'static str {
+        match self {
+            Mode::Sirali => "Sıralı",
+            Mode::Karisik => "Karışık",
+            Mode::Akis => "Akış",
+        }
+    }
+    fn code(self) -> &'static str {
+        match self {
+            Mode::Sirali => "s",
+            Mode::Karisik => "k",
+            Mode::Akis => "a",
+        }
+    }
+    fn from_code(s: &str) -> Mode {
+        match s {
+            "k" => Mode::Karisik,
+            "a" => Mode::Akis,
+            _ => Mode::Sirali,
+        }
+    }
+}
+
+#[derive(Clone, Default, Debug)]
+pub struct Stat {
+    pub plays: u32,
+    pub last: u64,
+    pub fav: bool,
+    pub skips: u32,
+}
+
+#[derive(Default)]
+pub struct Lib {
+    pub tracks: Vec<Track>,
+    pub by_path: HashMap<String, usize>,
+    /// Ses Haritası koordinatları (kitaplık içi sıralamaya göre 0..1)
+    pub map: HashMap<String, [f32; 3]>,
+}
+
+impl Lib {
+    pub fn get(&self, p: &str) -> Option<&Track> {
+        self.by_path.get(p).map(|&i| &self.tracks[i])
+    }
+    fn rebuild(&mut self) {
+        self.by_path = self.tracks.iter().enumerate().map(|(i, t)| (t.path.clone(), i)).collect();
+        // yüzdelik sıra koordinatları: harita her kitaplıkta dengeli yayılsın
+        let with: Vec<&Track> = self.tracks.iter().filter(|t| t.feat.is_some()).collect();
+        let n = with.len();
+        self.map.clear();
+        if n == 0 {
+            return;
+        }
+        let rank = |key: &dyn Fn(&Track) -> f32| -> HashMap<String, f32> {
+            let mut v: Vec<(&str, f32)> = with.iter().map(|t| (t.path.as_str(), key(t))).collect();
+            v.sort_by(|a, b| a.1.partial_cmp(&b.1).unwrap_or(std::cmp::Ordering::Equal));
+            v.iter().enumerate().map(|(i, (p, _))| (p.to_string(), if n > 1 { i as f32 / (n - 1) as f32 } else { 0.5 })).collect()
+        };
+        let e = rank(&|t: &Track| t.feat.as_ref().unwrap().energy);
+        let b = rank(&|t: &Track| t.feat.as_ref().unwrap().bright);
+        for t in &with {
+            let f = t.feat.as_ref().unwrap();
+            let tempo = ((f.bpm - 70.0) / 110.0).clamp(0.0, 1.0);
+            // ham değerle sırayı karıştır: kümelenmeler biraz görünür kalsın
+            let x = 0.75 * e[&t.path] + 0.25 * f.energy;
+            let y = 0.75 * b[&t.path] + 0.25 * f.bright;
+            self.map.insert(t.path.clone(), [x, y, tempo]);
+        }
+    }
+}
+
+pub struct Ctrl {
+    pub queue: Vec<String>,
+    pub pos: usize,
+    pub mode: Mode,
+    pub skim: bool,
+    pub repeat: bool,
+    pub xfade: f32,
+    pub normalize: bool,
+    pub stats: HashMap<String, Stat>,
+    flow_seen: HashSet<String>,
+    flow_drift: [f32; 2],
+    rng: u64,
+    dirty: bool,
+    pub toast: Option<(String, Instant)>,
+}
+
+pub struct Core {
+    pub engine: Engine,
+    pub lib: RwLock<Lib>,
+    pub ctrl: Mutex<Ctrl>,
+    pub data_dir: PathBuf,
+    pub scan: Mutex<(usize, usize, bool)>,
+    pub analysis: Mutex<(usize, usize)>,
+    pub lib_version: AtomicU64,
+    workers_started: Mutex<bool>,
+}
+
+static CORE: OnceLock<Arc<Core>> = OnceLock::new();
+
+pub fn now_secs() -> u64 {
+    SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0)
+}
+
+impl Ctrl {
+    fn rand(&mut self) -> u64 {
+        let mut x = self.rng;
+        x ^= x << 13;
+        x ^= x >> 7;
+        x ^= x << 17;
+        self.rng = x;
+        x
+    }
+    fn randf(&mut self) -> f32 {
+        (self.rand() % 1_000_000) as f32 / 1_000_000.0
+    }
+    pub fn current(&self) -> Option<&String> {
+        self.queue.get(self.pos)
+    }
+    pub fn toast(&mut self, s: impl Into<String>) {
+        self.toast = Some((s.into(), Instant::now()));
+    }
+}
+
+/// Uygulamanın tekil çekirdeği (etkinlik yeniden yaratılsa da süreç boyunca yaşar)
+pub fn core(data_dir: PathBuf) -> Arc<Core> {
+    CORE.get_or_init(|| {
+        let (etx, erx) = channel();
+        let engine = Engine::start(etx);
+        let _ = fs::create_dir_all(&data_dir);
+        let mut lib = Lib { tracks: library::load_cache(&data_dir), ..Default::default() };
+        lib.rebuild();
+        let mut ctrl = Ctrl {
+            queue: vec![],
+            pos: 0,
+            mode: Mode::Sirali,
+            skim: false,
+            repeat: true,
+            xfade: 4.0,
+            normalize: true,
+            stats: load_stats(&data_dir),
+            flow_seen: HashSet::new(),
+            flow_drift: [0.0, 0.0],
+            rng: now_secs() ^ 0x9E37_79B9_7F4A_7C15,
+            dirty: false,
+            toast: None,
+        };
+        let saved_pos = load_state(&data_dir, &mut ctrl);
+        let c = Arc::new(Core {
+            engine,
+            lib: RwLock::new(lib),
+            ctrl: Mutex::new(ctrl),
+            data_dir,
+            scan: Mutex::new((0, 0, false)),
+            analysis: Mutex::new((0, 0)),
+            lib_version: AtomicU64::new(1),
+            workers_started: Mutex::new(false),
+        });
+        {
+            let xf = c.ctrl.lock().unwrap().xfade;
+            c.engine.send(Cmd::Crossfade(xf));
+        }
+        // son kalınan parçayı duraklatılmış yükle
+        {
+            let ctrl = c.ctrl.lock().unwrap();
+            if let Some(p) = ctrl.current().cloned() {
+                if std::path::Path::new(&p).exists() {
+                    let spec = c.spec_for(&ctrl, &p, false, saved_pos);
+                    c.engine.send(Cmd::Load(spec, false));
+                }
+            }
+        }
+        let c2 = c.clone();
+        std::thread::Builder::new().name("ahenk-sef".into()).spawn(move || conductor(c2, erx)).unwrap();
+        c
+    })
+    .clone()
+}
+
+pub fn try_core() -> Option<Arc<Core>> {
+    CORE.get().cloned()
+}
+
+fn conductor(c: Arc<Core>, rx: Receiver<Event>) {
+    let mut last_save = Instant::now();
+    let mut shown: (String, bool) = (String::new(), false);
+    let mut paused_since = Instant::now();
+    loop {
+        match rx.recv_timeout(Duration::from_millis(700)) {
+            Ok(ev) => c.on_event(ev),
+            Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
+            Err(_) => return,
+        }
+        if last_save.elapsed() > Duration::from_secs(10) {
+            c.save_state();
+            last_save = Instant::now();
+        }
+        // ön plan servisi + bildirim
+        let playing = c.status().playing.load(Relaxed);
+        let path = c.status().path.lock().unwrap().clone();
+        if playing {
+            paused_since = Instant::now();
+            if !crate::service::is_running() {
+                crate::service::start();
+                shown = (String::new(), false);
+            }
+        }
+        if crate::service::is_running() {
+            if (path.clone(), playing) != shown {
+                let (t, x, p) = c.notification_info();
+                crate::service::post(&t, &x, p);
+                shown = (path, playing);
+            }
+            if !playing && paused_since.elapsed() > Duration::from_secs(600) {
+                crate::service::stop();
+            }
+        }
+    }
+}
+
+impl Core {
+    pub fn status(&self) -> &crate::engine::Status {
+        &self.engine.status
+    }
+
+    pub fn spec_for(&self, ctrl: &Ctrl, path: &str, skim: bool, start: f64) -> Spec {
+        let lib = self.lib.read().unwrap();
+        let f = lib.get(path).and_then(|t| t.feat.clone());
+        let gain_db = if ctrl.normalize { f.as_ref().map(|f| (-12.0 - f.loud_db).clamp(-8.0, 4.0)).unwrap_or(0.0) } else { 0.0 };
+        if skim {
+            let peak = f.as_ref().map(|f| f.peak as f64).unwrap_or(30.0);
+            Spec { path: path.to_string(), start: peak, limit: Some(SKIM_SECS), gain_db }
+        } else {
+            Spec { path: path.to_string(), start, limit: None, gain_db }
+        }
+    }
+
+    // ------------------------------------------------ çalma kontrolleri (UI çağırır)
+
+    pub fn play_list(&self, paths: Vec<String>, start: usize) {
+        if paths.is_empty() {
+            return;
+        }
+        let mut ctrl = self.ctrl.lock().unwrap();
+        ctrl.skim = false;
+        let mut q = paths;
+        let mut pos = start.min(q.len() - 1);
+        if ctrl.mode == Mode::Karisik {
+            let first = q.remove(pos);
+            shuffle(&mut ctrl, &mut q);
+            q.insert(0, first);
+            pos = 0;
+        }
+        if ctrl.mode == Mode::Akis {
+            ctrl.flow_seen.clear();
+            let first = q[pos].clone();
+            q = vec![first];
+            pos = 0;
+        }
+        ctrl.queue = q;
+        ctrl.pos = pos;
+        self.load_current(&mut ctrl, true);
+    }
+
+    /// Ses Haritası'nda dokunulan parçadan Akış başlat
+    pub fn play_flow_from(&self, path: &str) {
+        let mut ctrl = self.ctrl.lock().unwrap();
+        ctrl.mode = Mode::Akis;
+        ctrl.skim = false;
+        ctrl.flow_seen.clear();
+        ctrl.flow_drift = [0.0, 0.0];
+        ctrl.queue = vec![path.to_string()];
+        ctrl.pos = 0;
+        self.load_current(&mut ctrl, true);
+        ctrl.toast("Akış modu: her parça bir öncekine en yakın sesle devam eder");
+    }
+
+    /// Haritada çizilen yol boyunca yolculuk
+    pub fn play_journey(&self, paths: Vec<String>) {
+        if paths.is_empty() {
+            return;
+        }
+        let mut ctrl = self.ctrl.lock().unwrap();
+        ctrl.mode = Mode::Sirali;
+        ctrl.skim = false;
+        let n = paths.len();
+        ctrl.queue = paths;
+        ctrl.pos = 0;
+        self.load_current(&mut ctrl, true);
+        ctrl.toast(format!("Yolculuk: {n} parça çizdiğin rotayı izleyecek"));
+    }
+
+    /// Hızlı Tur: her parçanın en yoğun 15 saniyesi
+    pub fn start_skim(&self, mut paths: Vec<String>) {
+        if paths.is_empty() {
+            return;
+        }
+        let mut ctrl = self.ctrl.lock().unwrap();
+        if ctrl.mode == Mode::Karisik {
+            shuffle(&mut ctrl, &mut paths);
+        }
+        ctrl.skim = true;
+        ctrl.queue = paths;
+        ctrl.pos = 0;
+        self.engine.send(Cmd::Crossfade(2.5));
+        self.load_current(&mut ctrl, true);
+        ctrl.toast("Hızlı Tur: her şarkının en canlı 15 saniyesi. Beğendiğinde \"Tamamını dinle\"ye bas.");
+    }
+
+    pub fn stop_skim_keep_playing(&self) {
+        let mut ctrl = self.ctrl.lock().unwrap();
+        ctrl.skim = false;
+        self.engine.send(Cmd::ClearLimit);
+        self.engine.send(Cmd::Crossfade(ctrl.xfade));
+        self.update_next(&mut ctrl);
+    }
+
+    pub fn exit_skim(&self) {
+        let mut ctrl = self.ctrl.lock().unwrap();
+        ctrl.skim = false;
+        self.engine.send(Cmd::ClearLimit);
+        self.engine.send(Cmd::Crossfade(ctrl.xfade));
+        self.update_next(&mut ctrl);
+    }
+
+    fn load_current(&self, ctrl: &mut Ctrl, autoplay: bool) {
+        let Some(p) = ctrl.current().cloned() else { return };
+        if ctrl.mode == Mode::Akis {
+            ctrl.flow_seen.insert(p.clone());
+        }
+        let spec = self.spec_for(ctrl, &p, ctrl.skim, 0.0);
+        if !ctrl.skim {
+            self.engine.send(Cmd::Crossfade(ctrl.xfade));
+        }
+        self.engine.send(Cmd::Load(spec, autoplay));
+        ctrl.dirty = true;
+        // sıradaki, Started olayında ayarlanır
+    }
+
+    /// Bildirimdeki "Kapat": duraklat, sıradaki tetiklenmesin
+    pub fn close_playback(&self) {
+        self.engine.send(Cmd::Pause);
+        self.engine.send(Cmd::Sleep(None));
+        self.ctrl.lock().unwrap().dirty = true;
+        self.save_state();
+    }
+
+    pub fn toggle(&self) {
+        let has = !self.status().path.lock().unwrap().is_empty();
+        if !has {
+            // hiç parça yüklenmemiş: kitaplığın başından başla
+            let paths: Vec<String> = self.lib.read().unwrap().tracks.iter().map(|t| t.path.clone()).collect();
+            self.play_list(paths, 0);
+            return;
+        }
+        self.engine.send(Cmd::Toggle);
+    }
+
+    pub fn next(&self) {
+        let mut ctrl = self.ctrl.lock().unwrap();
+        if let Some(p) = ctrl.current().cloned() {
+            let pos = self.status().pos();
+            if pos < 30.0 && !ctrl.skim {
+                ctrl.stats.entry(p).or_default().skips += 1;
+            }
+        }
+        if let Some(n) = self.compute_next(&mut ctrl) {
+            if ctrl.pos + 1 < ctrl.queue.len() && ctrl.queue[ctrl.pos + 1] == n {
+                ctrl.pos += 1;
+            } else {
+                let at = ctrl.pos + 1;
+                let ql = ctrl.queue.len();
+                ctrl.queue.truncate(at.min(ql));
+                if ctrl.repeat && ctrl.mode != Mode::Akis && at >= ctrl.queue.len() {
+                    // başa sar
+                    if let Some(i) = ctrl.queue.iter().position(|x| *x == n) {
+                        ctrl.pos = i;
+                        self.load_current(&mut ctrl, true);
+                        return;
+                    }
+                }
+                ctrl.queue.push(n);
+                ctrl.pos = ctrl.queue.len() - 1;
+            }
+            self.load_current(&mut ctrl, true);
+        }
+    }
+
+    pub fn prev(&self) {
+        if self.status().pos() > 4.0 {
+            self.engine.send(Cmd::Seek(0.0));
+            return;
+        }
+        let mut ctrl = self.ctrl.lock().unwrap();
+        if ctrl.pos > 0 {
+            ctrl.pos -= 1;
+            self.load_current(&mut ctrl, true);
+        } else {
+            self.engine.send(Cmd::Seek(0.0));
+        }
+    }
+
+    pub fn seek(&self, t: f64) {
+        self.engine.send(Cmd::Seek(t));
+    }
+
+    /// Şu anki parçanın en canlı bölümüne atla
+    pub fn jump_to_peak(&self) {
+        let p = self.status().path.lock().unwrap().clone();
+        let peak = self.lib.read().unwrap().get(&p).and_then(|t| t.feat.as_ref().map(|f| f.peak));
+        if let Some(pk) = peak {
+            self.engine.send(Cmd::Seek(pk as f64));
+        }
+    }
+
+    pub fn set_mode(&self, m: Mode) {
+        let mut ctrl = self.ctrl.lock().unwrap();
+        if ctrl.mode == m {
+            return;
+        }
+        ctrl.mode = m;
+        let pos = ctrl.pos;
+        match m {
+            Mode::Karisik => {
+                let mut q = std::mem::take(&mut ctrl.queue);
+                if !q.is_empty() {
+                    let cur = q.remove(pos.min(q.len() - 1));
+                    shuffle(&mut ctrl, &mut q);
+                    q.insert(0, cur);
+                }
+                ctrl.queue = q;
+                ctrl.pos = 0;
+            }
+            Mode::Akis => {
+                ctrl.flow_seen.clear();
+                let cur = ctrl.queue.get(pos).cloned();
+                ctrl.queue.truncate(pos + 1);
+                if let Some(c) = cur {
+                    ctrl.flow_seen.insert(c);
+                }
+            }
+            Mode::Sirali => {}
+        }
+        ctrl.dirty = true;
+        self.update_next(&mut ctrl);
+    }
+
+    pub fn set_xfade(&self, x: f32) {
+        let mut ctrl = self.ctrl.lock().unwrap();
+        ctrl.xfade = x;
+        ctrl.dirty = true;
+        if !ctrl.skim {
+            self.engine.send(Cmd::Crossfade(x));
+        }
+    }
+
+    pub fn toggle_fav(&self, path: &str) -> bool {
+        let mut ctrl = self.ctrl.lock().unwrap();
+        let s = ctrl.stats.entry(path.to_string()).or_default();
+        s.fav = !s.fav;
+        let f = s.fav;
+        ctrl.dirty = true;
+        f
+    }
+
+    pub fn set_sleep(&self, mins: Option<u32>) {
+        self.engine.send(Cmd::Sleep(mins.map(|m| m as f64 * 60.0)));
+        let mut ctrl = self.ctrl.lock().unwrap();
+        match mins {
+            Some(m) => ctrl.toast(format!("Uyku yolculuğu: {m} dk. Müzik yavaşça kısılıp uzaklaşacak.")),
+            None => ctrl.toast("Uyku zamanlayıcısı kapatıldı"),
+        }
+    }
+
+    // ------------------------------------------------ sıradaki parça mantığı
+
+    fn compute_next(&self, ctrl: &mut Ctrl) -> Option<String> {
+        if ctrl.queue.is_empty() {
+            return None;
+        }
+        match ctrl.mode {
+            Mode::Akis if !ctrl.skim => {
+                if ctrl.pos + 1 < ctrl.queue.len() {
+                    return Some(ctrl.queue[ctrl.pos + 1].clone());
+                }
+                self.flow_pick(ctrl)
+            }
+            _ => {
+                if ctrl.pos + 1 < ctrl.queue.len() {
+                    Some(ctrl.queue[ctrl.pos + 1].clone())
+                } else if ctrl.repeat && !ctrl.skim {
+                    if ctrl.mode == Mode::Karisik {
+                        let cur = ctrl.queue[ctrl.pos].clone();
+                        let mut q = std::mem::take(&mut ctrl.queue);
+                        shuffle(ctrl, &mut q);
+                        if q.first() == Some(&cur) && q.len() > 1 {
+                            q.swap(0, 1);
+                        }
+                        // yeni karışık turu kuyruğun sonuna ekle
+                        let n = q.first().cloned();
+                        let mut old = vec![cur];
+                        old.extend(q);
+                        ctrl.queue = old;
+                        ctrl.pos = 0;
+                        return n;
+                    }
+                    Some(ctrl.queue[0].clone())
+                } else {
+                    None
+                }
+            }
+        }
+    }
+
+    /// Akış modu: sesçe en yakın, daha önce çalınmamış parçayı seç; yavaşça sürüklen.
+    fn flow_pick(&self, ctrl: &mut Ctrl) -> Option<String> {
+        let lib = self.lib.read().unwrap();
+        let cur = ctrl.current()?.clone();
+        let here = lib.map.get(&cur).copied();
+        // rastgele yürüyüş: akış haritada gezinsin
+        let (dx, dy) = (ctrl.randf() - 0.5, ctrl.randf() - 0.5);
+        ctrl.flow_drift[0] = (ctrl.flow_drift[0] * 0.8 + dx * 0.08).clamp(-0.12, 0.12);
+        ctrl.flow_drift[1] = (ctrl.flow_drift[1] * 0.8 + dy * 0.08).clamp(-0.12, 0.12);
+        let drift = ctrl.flow_drift;
+        let mut cands: Vec<(f32, &String)> = Vec::new();
+        for t in &lib.tracks {
+            if t.path == cur || ctrl.flow_seen.contains(&t.path) {
+                continue;
+            }
+            let skips = ctrl.stats.get(&t.path).map(|s| s.skips).unwrap_or(0) as f32;
+            let d = match (here, lib.map.get(&t.path)) {
+                (Some(h), Some(p)) => {
+                    let tx = (h[0] + drift[0]).clamp(0.0, 1.0);
+                    let ty = (h[1] + drift[1]).clamp(0.0, 1.0);
+                    ((p[0] - tx).powi(2) + (p[1] - ty).powi(2) + 0.5 * (p[2] - h[2]).powi(2)).sqrt()
+                }
+                _ => 0.6,
+            };
+            cands.push((d + skips * 0.03, &t.path));
+        }
+        if cands.is_empty() {
+            ctrl.flow_seen.clear();
+            drop(lib);
+            return self.random_track(ctrl, &cur);
+        }
+        cands.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap_or(std::cmp::Ordering::Equal));
+        let k = cands.len().min(3);
+        let pick = cands[(ctrl.rand() as usize) % k].1.clone();
+        Some(pick)
+    }
+
+    fn random_track(&self, ctrl: &mut Ctrl, except: &str) -> Option<String> {
+        let lib = self.lib.read().unwrap();
+        if lib.tracks.len() < 2 {
+            return lib.tracks.first().map(|t| t.path.clone());
+        }
+        loop {
+            let i = (ctrl.rand() as usize) % lib.tracks.len();
+            if lib.tracks[i].path != except {
+                return Some(lib.tracks[i].path.clone());
+            }
+        }
+    }
+
+    fn update_next(&self, ctrl: &mut Ctrl) {
+        let next = self.compute_next(ctrl);
+        if let (Mode::Akis, Some(n)) = (ctrl.mode, &next) {
+            if ctrl.pos + 1 >= ctrl.queue.len() {
+                ctrl.queue.push(n.clone());
+            }
+        }
+        let skim = ctrl.skim;
+        let spec = next.map(|n| self.spec_for(ctrl, &n, skim, 0.0));
+        self.engine.send(Cmd::SetNext(spec));
+    }
+
+    fn on_event(&self, ev: Event) {
+        match ev {
+            Event::Started(path) => {
+                let mut ctrl = self.ctrl.lock().unwrap();
+                if ctrl.current() != Some(&path) {
+                    if ctrl.queue.get(ctrl.pos + 1) == Some(&path) {
+                        ctrl.pos += 1;
+                    } else if let Some(i) = ctrl.queue.iter().position(|q| *q == path) {
+                        ctrl.pos = i;
+                    } else {
+                        ctrl.queue.push(path.clone());
+                        ctrl.pos = ctrl.queue.len() - 1;
+                    }
+                }
+                if ctrl.mode == Mode::Akis {
+                    ctrl.flow_seen.insert(path.clone());
+                }
+                if !ctrl.skim {
+                    let s = ctrl.stats.entry(path).or_default();
+                    s.plays += 1;
+                    s.last = now_secs();
+                }
+                ctrl.dirty = true;
+                self.update_next(&mut ctrl);
+            }
+            Event::Failed(path, e) => {
+                log::warn!("çalınamadı: {path}: {e}");
+                let name = std::path::Path::new(&path).file_name().map(|s| s.to_string_lossy().to_string()).unwrap_or_default();
+                self.ctrl.lock().unwrap().toast(format!("Çalınamadı: {name}"));
+                // bir sonrakine geç
+                std::thread::sleep(Duration::from_millis(200));
+                self.next();
+            }
+            Event::QueueEnded => {
+                let mut ctrl = self.ctrl.lock().unwrap();
+                if ctrl.skim {
+                    ctrl.skim = false;
+                    ctrl.toast("Hızlı Tur bitti");
+                    self.engine.send(Cmd::Crossfade(ctrl.xfade));
+                }
+            }
+            Event::SleepDone => {
+                self.ctrl.lock().unwrap().toast("İyi uykular 🌙");
+            }
+        }
+    }
+
+    // ------------------------------------------------ arka plan işleri
+
+    pub fn start_workers(self: &Arc<Self>) {
+        let mut started = self.workers_started.lock().unwrap();
+        if *started {
+            return;
+        }
+        *started = true;
+        let c = self.clone();
+        std::thread::Builder::new()
+            .name("ahenk-tarama".into())
+            .spawn(move || {
+                *c.scan.lock().unwrap() = (0, 0, true);
+                let old = c.lib.read().unwrap().tracks.clone();
+                let c2 = c.clone();
+                let mut fresh = library::rescan(&old, move |d, t| *c2.scan.lock().unwrap() = (d, t, true));
+                fresh.sort_by(|a, b| a.title.to_lowercase().cmp(&b.title.to_lowercase()));
+                {
+                    let mut lib = c.lib.write().unwrap();
+                    lib.tracks = fresh;
+                    lib.rebuild();
+                    library::save_cache(&c.data_dir, &lib.tracks);
+                }
+                c.lib_version.fetch_add(1, Relaxed);
+                let n = c.lib.read().unwrap().tracks.len();
+                *c.scan.lock().unwrap() = (n, n, false);
+                c.analyze_all();
+            })
+            .unwrap();
+    }
+
+    fn analyze_all(&self) {
+        let todo: Vec<String> = self.lib.read().unwrap().tracks.iter().filter(|t| t.feat.is_none()).map(|t| t.path.clone()).collect();
+        let total = self.lib.read().unwrap().tracks.len();
+        let mut done = total - todo.len();
+        *self.analysis.lock().unwrap() = (done, total);
+        let mut since_save = 0;
+        for p in todo {
+            let t0 = Instant::now();
+            let f = crate::analysis::analyze(&p).unwrap_or(library::Features { loud_db: -14.0, energy: 0.5, bright: 0.5, bpm: 0.0, peak: 30.0 });
+            log::info!("analiz {:.0} ms: {} → e{:.2} p{:.2} {:.0}bpm nakarat {:.0}s", t0.elapsed().as_millis(), p, f.energy, f.bright, f.bpm, f.peak);
+            {
+                let mut lib = self.lib.write().unwrap();
+                if let Some(&i) = lib.by_path.get(&p) {
+                    lib.tracks[i].feat = Some(f);
+                }
+                since_save += 1;
+                if since_save >= 8 {
+                    lib.rebuild();
+                    library::save_cache(&self.data_dir, &lib.tracks);
+                    since_save = 0;
+                    self.lib_version.fetch_add(1, Relaxed);
+                }
+            }
+            done += 1;
+            *self.analysis.lock().unwrap() = (done, total);
+        }
+        let mut lib = self.lib.write().unwrap();
+        lib.rebuild();
+        library::save_cache(&self.data_dir, &lib.tracks);
+        self.lib_version.fetch_add(1, Relaxed);
+    }
+
+    // ------------------------------------------------ kalıcılık
+
+    pub fn save_state(&self) {
+        let mut ctrl = self.ctrl.lock().unwrap();
+        if !ctrl.dirty {
+            return;
+        }
+        ctrl.dirty = false;
+        let pos = self.status().pos();
+        let mut s = format!(
+            "mod={}\nxfade={}\nnorm={}\nrepeat={}\npos={}\nsaniye={:.1}\n",
+            ctrl.mode.code(),
+            ctrl.xfade,
+            ctrl.normalize as u8,
+            ctrl.repeat as u8,
+            ctrl.pos,
+            pos
+        );
+        for q in ctrl.queue.iter().take(2000) {
+            s += &format!("q={q}\n");
+        }
+        let _ = fs::write(self.data_dir.join("durum.txt"), s);
+        let mut st = String::new();
+        for (p, x) in &ctrl.stats {
+            st += &format!("{}\t{}\t{}\t{}\t{}\n", p, x.plays, x.last, x.fav as u8, x.skips);
+        }
+        let _ = fs::write(self.data_dir.join("istatistik.tsv"), st);
+    }
+
+    pub fn notification_info(&self) -> (String, String, bool) {
+        let path = self.status().path.lock().unwrap().clone();
+        let playing = self.status().playing.load(Relaxed);
+        let lib = self.lib.read().unwrap();
+        match lib.get(&path) {
+            Some(t) => (t.title.clone(), if t.artist.is_empty() { "Ahenk".into() } else { t.artist.clone() }, playing),
+            None => ("Ahenk".into(), String::new(), playing),
+        }
+    }
+
+    pub fn mark_dirty(&self) {
+        self.ctrl.lock().unwrap().dirty = true;
+    }
+}
+
+fn shuffle(ctrl: &mut Ctrl, v: &mut [String]) {
+    for i in (1..v.len()).rev() {
+        let j = (ctrl.rand() as usize) % (i + 1);
+        v.swap(i, j);
+    }
+}
+
+fn load_state(dir: &std::path::Path, ctrl: &mut Ctrl) -> f64 {
+    let Ok(s) = fs::read_to_string(dir.join("durum.txt")) else { return 0.0 };
+    let mut secs = 0.0;
+    for line in s.lines() {
+        let Some((k, v)) = line.split_once('=') else { continue };
+        match k {
+            "mod" => ctrl.mode = Mode::from_code(v),
+            "xfade" => ctrl.xfade = v.parse().unwrap_or(4.0),
+            "norm" => ctrl.normalize = v == "1",
+            "repeat" => ctrl.repeat = v == "1",
+            "pos" => ctrl.pos = v.parse().unwrap_or(0),
+            "saniye" => secs = v.parse().unwrap_or(0.0),
+            "q" => ctrl.queue.push(v.to_string()),
+            _ => {}
+        }
+    }
+    if ctrl.pos >= ctrl.queue.len() {
+        ctrl.pos = 0;
+    }
+    secs
+}
+
+fn load_stats(dir: &std::path::Path) -> HashMap<String, Stat> {
+    let mut m = HashMap::new();
+    if let Ok(s) = fs::read_to_string(dir.join("istatistik.tsv")) {
+        for line in s.lines() {
+            let f: Vec<&str> = line.split('\t').collect();
+            if f.len() >= 4 {
+                m.insert(
+                    f[0].to_string(),
+                    Stat {
+                        plays: f[1].parse().unwrap_or(0),
+                        last: f[2].parse().unwrap_or(0),
+                        fav: f[3] == "1",
+                        skips: f.get(4).and_then(|x| x.parse().ok()).unwrap_or(0),
+                    },
+                );
+            }
+        }
+    }
+    m
+}

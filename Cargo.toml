@@ -1,0 +1,32 @@
+[package]
+name = "ahenk"
+version = "0.1.0"
+edition = "2024"
+
+[lib]
+name = "ahenk"
+crate-type = ["cdylib"]
+
+[dependencies]
+eframe = { version = "0.38", default-features = false, features = ["glow", "default_fonts", "android-native-activity"] }
+egui = "0.38"
+winit = { version = "0.30", features = ["android-native-activity"] }
+log = "0.4"
+android_logger = "0.15"
+cpal = "0.18"
+symphonia = { version = "0.6", features = ["all"] }
+jni = "0.22"
+ndk-context = "0.1"
+rustfft = "6"
+rtrb = "0.4.1"
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 4
+panic = "abort"
+strip = true
+
+[patch.crates-io]
+winit = { path = "vendor/winit" }
+eframe = { path = "vendor/eframe" }

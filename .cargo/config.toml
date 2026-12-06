@@ -1,0 +1,8 @@
+[target.aarch64-linux-android]
+linker = "ndk/linker.sh"
+
+[unstable]
+build-std = ["std", "panic_abort"]
+
+[build]
+target = "aarch64-linux-android"

@@ -1,0 +1,6 @@
+target/
+*.apk
+android/ahenk_key.pem
+android/ahenk_cert.der
+__pycache__/
+ndk/lib/
