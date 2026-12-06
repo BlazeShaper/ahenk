@@ -370,6 +370,18 @@ impl Core {
     }
 
     pub fn toggle(&self) {
+        if !self.status().loaded.load(Relaxed) {
+            // motorda parça yok (kuyruk bitmiş ya da hiç yüklenmemiş): kuyruktan yeniden yükle
+            let mut ctrl = self.ctrl.lock().unwrap();
+            if !ctrl.queue.is_empty() {
+                let cur = self.status().path.lock().unwrap().clone();
+                if let Some(i) = ctrl.queue.iter().position(|q| *q == cur) {
+                    ctrl.pos = i;
+                }
+                self.load_current(&mut ctrl, true);
+                return;
+            }
+        }
         let has = !self.status().path.lock().unwrap().is_empty();
         if !has {
             // hiç parça yüklenmemiş: kitaplığın başından başla
@@ -599,6 +611,10 @@ impl Core {
     }
 
     fn on_event(&self, ev: Event) {
+        {
+            let c = self.ctrl.lock().unwrap();
+            log::info!("olay: {:?} (kuyruk {}/{}, mod {:?})", ev, c.pos, c.queue.len(), c.mode);
+        }
         match ev {
             Event::Started(path) => {
                 let mut ctrl = self.ctrl.lock().unwrap();

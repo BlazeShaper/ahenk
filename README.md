@@ -2,7 +2,13 @@
 
 **Rust ile yazılmış Android müzik çalar.** Arayüz, ses motoru, analiz ve hatta bildirim servisi Rust'ta; tek satır Java/Kotlin yazılmadı.
 
-<p align="center"><img src="android/icon_512.png" width="160"></p>
+<p align="center"><img src="android/icon_512.png" width="140"></p>
+
+<p align="center">
+  <img src="docs/kitaplik.jpg" width="270" alt="Kitaplık">
+  &nbsp;
+  <img src="docs/caliyor.jpg" width="270" alt="Çalıyor">
+</p>
 
 ## Özellikler
 
@@ -31,6 +37,18 @@
 | `src/ui.rs` | egui/eframe arayüzü (Kitaplık, Ses Haritası, Çalıyor) |
 | `src/service.rs` | JNI ile ön plan servisi ve medya bildirimi |
 | `src/library.rs` | Depolama taraması, etiket okuma, önbellek |
+
+## Kurulum
+
+[Releases](../../releases) yoksa APK'yı kendin derle (aşağıda). Telefonda "bilinmeyen kaynaklardan yükleme" iznini vermen gerekebilir.
+
+İlk açılışta "Müzik ve ses" izni istenir; dosyalar cihazdan hiçbir yere gönderilmez. Uygulama `Music`, `Download` dahil tüm dahili depolamayı ve SD kartı tarar (`Android/` ve `.nomedia` içeren klasörler hariç).
+
+## Kullanım ipuçları
+
+- Şarkıya **uzun bas** → favorilere ekle/çıkar.
+- **Geri tuşu** uygulamayı kapatmaz, arka plana alır; müzik sürer. Bildirimdeki **Kapat** ile tamamen durdurursun.
+- Çalıyor ekranında mod düğmesi **Sıralı → Karışık → Akış** arasında döner.
 
 ## Derleme (Android SDK/NDK olmadan!)
 

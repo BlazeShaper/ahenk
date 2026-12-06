@@ -64,6 +64,8 @@ pub struct Status {
     pub volume: AtomicU32,
     pub out_rate: AtomicU32,
     pub device_lost: AtomicU64,
+    /// motor içinde açık bir parça var mı
+    pub loaded: AtomicBool,
     viz: Mutex<(Vec<f32>, usize)>,
     paused: AtomicBool,
     flush_req: AtomicU32,
@@ -112,6 +114,7 @@ impl Engine {
             volume: AtomicU32::new(1.0f32.to_bits()),
             out_rate: AtomicU32::new(48000),
             device_lost: AtomicU64::new(0),
+            loaded: AtomicBool::new(false),
             viz: Mutex::new((vec![0.0; VIZ_LEN], 0)),
             paused: AtomicBool::new(true),
             flush_req: AtomicU32::new(0),
@@ -603,6 +606,7 @@ impl Mixer {
         self.st.limit_active.store(s.end_secs.is_some(), Relaxed);
         let _ = self.ev.send(Event::Started(s.path.clone()));
         self.cur = Some(s);
+        self.st.loaded.store(true, Relaxed);
     }
 
     fn handle(&mut self, c: Cmd) {
@@ -669,6 +673,7 @@ impl Mixer {
                 self.flush();
                 self.cur = None;
                 self.next_src = None;
+                self.st.loaded.store(false, Relaxed);
                 self.set_paused(true);
             }
         }
@@ -824,6 +829,7 @@ impl Mixer {
                 None => {
                     // kuyruk bitti
                     self.cur = None;
+                    self.st.loaded.store(false, Relaxed);
                     self.set_paused(true);
                     self.st.pos_ms.store(0, Relaxed);
                     let _ = self.ev.send(Event::QueueEnded);
