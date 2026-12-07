@@ -15,6 +15,9 @@ use jni::{jni_sig, jni_str, Env, JavaVM, NativeMethod};
 static CLASS: Mutex<Option<Global<JClass<'static>>>> = Mutex::new(None);
 static SERVICE: Mutex<Option<Global<JObject<'static>>>> = Mutex::new(None);
 static RUNNING: AtomicBool = AtomicBool::new(false);
+static CB_CLASS: Mutex<Option<Global<JClass<'static>>>> = Mutex::new(None);
+static SESSION: Mutex<Option<Global<JObject<'static>>>> = Mutex::new(None);
+static FOCUS_REQ: Mutex<Option<Global<JObject<'static>>>> = Mutex::new(None);
 
 const CHANNEL: &str = "ahenk_calma";
 const IC_BILDIRIM: i32 = 0x7f01_0001;
@@ -64,16 +67,27 @@ pub fn init() {
         let name = env.new_string("com.ugur.ahenk.CalmaServisi")?;
         let cls = env.call_method(&cl, jni_str!("loadClass"), jni_sig!("(Ljava/lang/String;)Ljava/lang/Class;"), &[(&name).into()])?.l()?;
         let cls: JClass = unsafe { JClass::from_raw(env, cls.into_raw()) };
-        let methods = [unsafe {
-            NativeMethod::from_raw_parts(
-                jni_str!("nativeKomut"),
-                jni_str!("(Landroid/app/Service;Landroid/content/Intent;)V"),
-                native_komut as *mut c_void,
-            )
-        }];
+        let methods = [
+            unsafe {
+                NativeMethod::from_raw_parts(
+                    jni_str!("nativeKomut"),
+                    jni_str!("(Landroid/app/Service;Landroid/content/Intent;)V"),
+                    native_komut as *mut c_void,
+                )
+            },
+            unsafe { NativeMethod::from_raw_parts(jni_str!("nativeOdak"), jni_str!("(I)V"), native_odak as *mut c_void) },
+        ];
         unsafe { env.register_native_methods(&cls, &methods)? };
         let g = env.new_global_ref(&cls)?;
         *CLASS.lock().unwrap() = Some(g);
+        // medya oturumu geri çağrı sınıfı
+        let name2 = env.new_string("com.ugur.ahenk.MedyaGeriCagri")?;
+        let cls2 = env.call_method(&cl, jni_str!("loadClass"), jni_sig!("(Ljava/lang/String;)Ljava/lang/Class;"), &[(&name2).into()])?.l()?;
+        let cls2: JClass = unsafe { JClass::from_raw(env, cls2.into_raw()) };
+        let m2 = [unsafe { NativeMethod::from_raw_parts(jni_str!("nativeKontrol"), jni_str!("(IJ)V"), native_kontrol as *mut c_void) }];
+        unsafe { env.register_native_methods(&cls2, &m2)? };
+        let g2 = env.new_global_ref(&cls2)?;
+        *CB_CLASS.lock().unwrap() = Some(g2);
         std::mem::forget(act);
         log::info!("CalmaServisi kaydedildi");
         Ok(())
@@ -86,6 +100,13 @@ extern "system" fn native_komut(_env: *mut jni::sys::JNIEnv, _cls: jclass, svc: 
         let g = env.new_global_ref(&svc_o)?;
         *SERVICE.lock().unwrap() = Some(g);
         RUNNING.store(true, Relaxed);
+        if let Err(e) = ensure_session(env, &svc_o) {
+            log::warn!("medya oturumu: {e:?}");
+            if env.exception_check() {
+                env.exception_describe();
+                env.exception_clear();
+            }
+        }
         let mut action = None;
         if !intent.is_null() {
             let it = unsafe { JObject::from_raw(env, intent) };
@@ -116,10 +137,117 @@ extern "system" fn native_komut(_env: *mut jni::sys::JNIEnv, _cls: jclass, svc: 
             Some("ahenk.OYNAT") => !playing,
             _ => playing,
         };
-        post(&title, &text, playing);
+        let st = c.status();
+        let (dur, pos) = ((st.dur() * 1000.0) as i64, (st.pos() * 1000.0) as i64);
+        post(&title, &text, playing, dur, pos, None);
     } else {
-        post("Ahenk", "", false);
+        post("Ahenk", "", false, 0, 0, None);
     }
+}
+
+extern "system" fn native_odak(_env: *mut jni::sys::JNIEnv, _cls: jclass, change: jni::sys::jint) {
+    if let Some(c) = crate::core::try_core() {
+        c.on_audio_focus(change);
+    }
+}
+
+extern "system" fn native_kontrol(_env: *mut jni::sys::JNIEnv, _cls: jclass, code: jni::sys::jint, arg: jni::sys::jlong) {
+    log::info!("medya kontrolü: {code} {arg}");
+    if let Some(c) = crate::core::try_core() {
+        c.media_control(code, arg);
+    }
+}
+
+/// Medya oturumunu kur (ana iş parçacığında, servis başladığında)
+fn ensure_session(env: &mut Env<'_>, svc: &JObject<'_>) -> jni::errors::Result<()> {
+    if SESSION.lock().unwrap().is_some() {
+        return Ok(());
+    }
+    let cbc = CB_CLASS.lock().unwrap();
+    let Some(cbc) = cbc.as_ref() else { return Ok(()) };
+    let tag = env.new_string("Ahenk")?;
+    let ms = env.new_object(
+        jni_str!("android/media/session/MediaSession"),
+        jni_sig!("(Landroid/content/Context;Ljava/lang/String;)V"),
+        &[svc.into(), (&tag).into()],
+    )?;
+    let cls_obj: &JObject = cbc.as_obj();
+    let local = env.new_local_ref(cls_obj)?.into_raw();
+    let cls_ref: JClass = unsafe { JClass::from_raw(env, local) };
+    let cb = env.new_object(&cls_ref, jni_sig!("()V"), &[])?;
+    let looper = env
+        .call_static_method(jni_str!("android/os/Looper"), jni_str!("getMainLooper"), jni_sig!("()Landroid/os/Looper;"), &[])?
+        .l()?;
+    let handler = env.new_object(jni_str!("android/os/Handler"), jni_sig!("(Landroid/os/Looper;)V"), &[(&looper).into()])?;
+    env.call_method(
+        &ms,
+        jni_str!("setCallback"),
+        jni_sig!("(Landroid/media/session/MediaSession$Callback;Landroid/os/Handler;)V"),
+        &[(&cb).into(), (&handler).into()],
+    )?;
+    env.call_method(&ms, jni_str!("setActive"), jni_sig!("(Z)V"), &[JValue::Bool(true)])?;
+    let g = env.new_global_ref(&ms)?;
+    *SESSION.lock().unwrap() = Some(g);
+    log::info!("medya oturumu kuruldu");
+    Ok(())
+}
+
+/// Çalmaya başlarken ses odağını iste (çağrı/başka uygulama gelince haber alırız)
+pub fn request_focus() {
+    let svc = SERVICE.lock().unwrap();
+    let Some(svc) = svc.as_ref() else { return };
+    run("ses odağı", |env| {
+        let s = env.new_local_ref(svc.as_obj())?;
+        let ab = env.new_object(jni_str!("android/media/AudioAttributes$Builder"), jni_sig!("()V"), &[])?;
+        env.call_method(&ab, jni_str!("setUsage"), jni_sig!("(I)Landroid/media/AudioAttributes$Builder;"), &[JValue::Int(1)])?;
+        env.call_method(&ab, jni_str!("setContentType"), jni_sig!("(I)Landroid/media/AudioAttributes$Builder;"), &[JValue::Int(2)])?;
+        let attrs = env.call_method(&ab, jni_str!("build"), jni_sig!("()Landroid/media/AudioAttributes;"), &[])?.l()?;
+        let fb = env.new_object(jni_str!("android/media/AudioFocusRequest$Builder"), jni_sig!("(I)V"), &[JValue::Int(1)])?;
+        env.call_method(&fb, jni_str!("setAudioAttributes"), jni_sig!("(Landroid/media/AudioAttributes;)Landroid/media/AudioFocusRequest$Builder;"), &[(&attrs).into()])?;
+        env.call_method(
+            &fb,
+            jni_str!("setOnAudioFocusChangeListener"),
+            jni_sig!("(Landroid/media/AudioManager$OnAudioFocusChangeListener;)Landroid/media/AudioFocusRequest$Builder;"),
+            &[(&s).into()],
+        )?;
+        let req = env.call_method(&fb, jni_str!("build"), jni_sig!("()Landroid/media/AudioFocusRequest;"), &[])?.l()?;
+        let an = env.new_string("audio")?;
+        let am = env.call_method(&s, jni_str!("getSystemService"), jni_sig!("(Ljava/lang/String;)Ljava/lang/Object;"), &[(&an).into()])?.l()?;
+        let r = env.call_method(&am, jni_str!("requestAudioFocus"), jni_sig!("(Landroid/media/AudioFocusRequest;)I"), &[(&req).into()])?.i()?;
+        log::info!("ses odağı isteği: {r}");
+        *FOCUS_REQ.lock().unwrap() = Some(env.new_global_ref(&req)?);
+        Ok(())
+    });
+}
+
+fn abandon_focus(env: &mut Env<'_>, s: &JObject<'_>) -> jni::errors::Result<()> {
+    if let Some(req) = FOCUS_REQ.lock().unwrap().take() {
+        let an = env.new_string("audio")?;
+        let am = env.call_method(s, jni_str!("getSystemService"), jni_sig!("(Ljava/lang/String;)Ljava/lang/Object;"), &[(&an).into()])?.l()?;
+        env.call_method(&am, jni_str!("abandonAudioFocusRequest"), jni_sig!("(Landroid/media/AudioFocusRequest;)I"), &[JValue::Object(req.as_obj())])?;
+    }
+    Ok(())
+}
+
+/// Kilit ekranı / hızlı ayarlar oynatıcısı için çalma durumu
+pub fn update_state(playing: bool, pos_ms: i64) {
+    let ses = SESSION.lock().unwrap();
+    let Some(ses) = ses.as_ref() else { return };
+    run("çalma durumu", |env| {
+        let b = env.new_object(jni_str!("android/media/session/PlaybackState$Builder"), jni_sig!("()V"), &[])?;
+        // PLAY|PAUSE|PREV|NEXT|SEEK_TO|PLAY_PAUSE|STOP
+        let actions: i64 = 4 | 2 | 16 | 32 | 256 | 512 | 1;
+        env.call_method(&b, jni_str!("setActions"), jni_sig!("(J)Landroid/media/session/PlaybackState$Builder;"), &[JValue::Long(actions)])?;
+        env.call_method(
+            &b,
+            jni_str!("setState"),
+            jni_sig!("(IJF)Landroid/media/session/PlaybackState$Builder;"),
+            &[JValue::Int(if playing { 3 } else { 2 }), JValue::Long(pos_ms), JValue::Float(if playing { 1.0 } else { 0.0 })],
+        )?;
+        let st = env.call_method(&b, jni_str!("build"), jni_sig!("()Landroid/media/session/PlaybackState;"), &[])?.l()?;
+        env.call_method(ses.as_obj(), jni_str!("setPlaybackState"), jni_sig!("(Landroid/media/session/PlaybackState;)V"), &[(&st).into()])?;
+        Ok(())
+    });
 }
 
 pub fn is_running() -> bool {
@@ -152,6 +280,10 @@ pub fn stop() {
     RUNNING.store(false, Relaxed);
     if let Some(s) = svc {
         run("servis durdur", |env| {
+            let _ = abandon_focus(env, s.as_obj());
+            if let Some(ses) = SESSION.lock().unwrap().take() {
+                env.call_method(ses.as_obj(), jni_str!("release"), jni_sig!("()V"), &[])?;
+            }
             env.call_method(s.as_obj(), jni_str!("stopForeground"), jni_sig!("(I)V"), &[JValue::Int(1)])?;
             env.call_method(s.as_obj(), jni_str!("stopSelf"), jni_sig!("()V"), &[])?;
             Ok(())
@@ -197,12 +329,45 @@ fn action<'j>(env: &mut Env<'j>, svc: &JObject<'j>, cls: &JObject<'_>, icon: i32
 }
 
 /// Bildirimi kur / güncelle (startForeground her çağrıda bildirimi yeniler)
-pub fn post(title: &str, text: &str, playing: bool) {
+pub fn post(title: &str, text: &str, playing: bool, dur_ms: i64, pos_ms: i64, cover: Option<&[u8]>) {
     let svc = SERVICE.lock().unwrap();
     let cls = CLASS.lock().unwrap();
     let (Some(svc), Some(cls)) = (svc.as_ref(), cls.as_ref()) else { return };
+    let ses = SESSION.lock().unwrap().as_ref().map(|g| g.as_obj().as_raw());
     run("bildirim", |env| {
         let s = env.new_local_ref(svc.as_obj())?;
+        // kapak resmi → Bitmap
+        let mut bmp = JObject::null();
+        if let Some(bytes) = cover {
+            let arr = env.byte_array_from_slice(bytes)?;
+            bmp = env
+                .call_static_method(
+                    jni_str!("android/graphics/BitmapFactory"),
+                    jni_str!("decodeByteArray"),
+                    jni_sig!("([BII)Landroid/graphics/Bitmap;"),
+                    &[(&arr).into(), JValue::Int(0), JValue::Int(bytes.len() as i32)],
+                )?
+                .l()?;
+        }
+        // medya oturumu meta verisi
+        if let Some(raw) = ses {
+            let session = unsafe { JObject::from_raw(env, raw) };
+            let mb = env.new_object(jni_str!("android/media/MediaMetadata$Builder"), jni_sig!("()V"), &[])?;
+            for (k, v) in [("android.media.metadata.TITLE", title), ("android.media.metadata.ARTIST", text), ("android.media.metadata.DISPLAY_TITLE", title)] {
+                let kk = env.new_string(k)?;
+                let vv = env.new_string(v)?;
+                env.call_method(&mb, jni_str!("putString"), jni_sig!("(Ljava/lang/String;Ljava/lang/String;)Landroid/media/MediaMetadata$Builder;"), &[(&kk).into(), (&vv).into()])?;
+            }
+            let dk = env.new_string("android.media.metadata.DURATION")?;
+            env.call_method(&mb, jni_str!("putLong"), jni_sig!("(Ljava/lang/String;J)Landroid/media/MediaMetadata$Builder;"), &[(&dk).into(), JValue::Long(dur_ms)])?;
+            if !bmp.is_null() {
+                let ak = env.new_string("android.media.metadata.ALBUM_ART")?;
+                env.call_method(&mb, jni_str!("putBitmap"), jni_sig!("(Ljava/lang/String;Landroid/graphics/Bitmap;)Landroid/media/MediaMetadata$Builder;"), &[(&ak).into(), (&bmp).into()])?;
+            }
+            let md = env.call_method(&mb, jni_str!("build"), jni_sig!("()Landroid/media/MediaMetadata;"), &[])?.l()?;
+            env.call_method(&session, jni_str!("setMetadata"), jni_sig!("(Landroid/media/MediaMetadata;)V"), &[(&md).into()])?;
+            std::mem::forget(session);
+        }
         let c: &JObject = cls.as_obj();
         // kanal
         let nm_name = env.new_string("notification")?;
@@ -255,7 +420,16 @@ pub fn post(title: &str, text: &str, playing: bool) {
         for a in [&a1, &a2, &a3, &a4] {
             env.call_method(&b, jni_str!("addAction"), jni_sig!("(Landroid/app/Notification$Action;)Landroid/app/Notification$Builder;"), &[a.into()])?;
         }
+        if !bmp.is_null() {
+            env.call_method(&b, jni_str!("setLargeIcon"), jni_sig!("(Landroid/graphics/Bitmap;)Landroid/app/Notification$Builder;"), &[(&bmp).into()])?;
+        }
         let ms = env.new_object(jni_str!("android/app/Notification$MediaStyle"), jni_sig!("()V"), &[])?;
+        if let Some(raw) = ses {
+            let session = unsafe { JObject::from_raw(env, raw) };
+            let tok = env.call_method(&session, jni_str!("getSessionToken"), jni_sig!("()Landroid/media/session/MediaSession$Token;"), &[])?.l()?;
+            env.call_method(&ms, jni_str!("setMediaSession"), jni_sig!("(Landroid/media/session/MediaSession$Token;)Landroid/app/Notification$MediaStyle;"), &[(&tok).into()])?;
+            std::mem::forget(session);
+        }
         let arr = env.new_int_array(3)?;
         arr.set_region(env, 0, &[0, 1, 2])?;
         env.call_method(&ms, jni_str!("setShowActionsInCompactView"), jni_sig!("([I)Landroid/app/Notification$MediaStyle;"), &[(&arr).into()])?;
@@ -265,4 +439,7 @@ pub fn post(title: &str, text: &str, playing: bool) {
         env.call_method(&s, jni_str!("startForeground"), jni_sig!("(ILandroid/app/Notification;I)V"), &[JValue::Int(1), (&n).into(), JValue::Int(2)])?;
         Ok(())
     });
+    drop(svc);
+    drop(cls);
+    update_state(playing, pos_ms);
 }

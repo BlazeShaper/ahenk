@@ -19,6 +19,7 @@ jni = "0.22"
 ndk-context = "0.1"
 rustfft = "6"
 rtrb = "0.4.1"
+image = { version = "0.25.10", default-features = false, features = ["jpeg", "png"] }
 
 [profile.release]
 opt-level = 3

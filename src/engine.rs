@@ -39,6 +39,8 @@ pub enum Cmd {
     ClearLimit,
     Crossfade(f32),
     Sleep(Option<f64>),
+    /// 5 bantlı ekolayzer kazançları (dB): 60, 230, 910, 3600, 14000 Hz
+    Eq([f32; 5]),
     Stop,
 }
 
@@ -66,6 +68,8 @@ pub struct Status {
     pub device_lost: AtomicU64,
     /// motor içinde açık bir parça var mı
     pub loaded: AtomicBool,
+    /// ses odağı geçici kısma
+    pub duck: AtomicBool,
     viz: Mutex<(Vec<f32>, usize)>,
     paused: AtomicBool,
     flush_req: AtomicU32,
@@ -115,6 +119,7 @@ impl Engine {
             out_rate: AtomicU32::new(48000),
             device_lost: AtomicU64::new(0),
             loaded: AtomicBool::new(false),
+            duck: AtomicBool::new(false),
             viz: Mutex::new((vec![0.0; VIZ_LEN], 0)),
             paused: AtomicBool::new(true),
             flush_req: AtomicU32::new(0),
@@ -211,7 +216,7 @@ fn build_stream(
             gain = 0.0;
         }
         let paused = st2.paused.load(Relaxed);
-        let vol = st2.volume();
+        let vol = st2.volume() * if st2.duck.load(Relaxed) { 0.25 } else { 1.0 };
         let target = if paused { 0.0 } else { vol };
         let mut viz = st2.viz.try_lock().ok();
         for f in tmp.chunks_mut(ch) {
@@ -534,6 +539,18 @@ impl Biquad {
         self.a1 = -2.0 * c / a0;
         self.a2 = (1.0 - alpha) / a0;
     }
+    fn peaking(&mut self, fc: f32, gain_db: f32, q: f32, fs: f32) {
+        let a = 10f32.powf(gain_db / 40.0);
+        let w = 2.0 * std::f32::consts::PI * (fc / fs).min(0.45);
+        let (sn, cs) = w.sin_cos();
+        let alpha = sn / (2.0 * q);
+        let a0 = 1.0 + alpha / a;
+        self.b0 = (1.0 + alpha * a) / a0;
+        self.b1 = -2.0 * cs / a0;
+        self.b2 = (1.0 - alpha * a) / a0;
+        self.a1 = -2.0 * cs / a0;
+        self.a2 = (1.0 - alpha / a) / a0;
+    }
     fn process(&mut self, buf: &mut [f32]) {
         for f in buf.chunks_mut(2) {
             for c in 0..2 {
@@ -563,6 +580,9 @@ struct Mixer {
     xfade_pos: f64,
     sleep_end: Option<(Instant, f64)>,
     lp: Biquad,
+    eq: [Biquad; 5],
+    eq_gain: [f32; 5],
+    eq_rate: u32,
     a: Vec<f32>,
     b: Vec<f32>,
 }
@@ -582,6 +602,9 @@ impl Mixer {
             xfade_pos: 0.0,
             sleep_end: None,
             lp: Biquad::default(),
+            eq: [Biquad::default(); 5],
+            eq_gain: [0.0; 5],
+            eq_rate: 0,
             a: Vec::new(),
             b: Vec::new(),
         }
@@ -668,6 +691,10 @@ impl Mixer {
                 if s.is_none() {
                     self.st.sleep_left_ms.store(0, Relaxed);
                 }
+            }
+            Cmd::Eq(g) => {
+                self.eq_gain = g;
+                self.eq_rate = 0; // katsayıları yeniden hesapla
             }
             Cmd::Stop => {
                 self.flush();
@@ -838,6 +865,26 @@ impl Mixer {
         }
 
         self.a.truncate(got * 2);
+        if self.eq_gain.iter().any(|g| g.abs() > 0.05) {
+            if self.eq_rate != rate {
+                self.eq_rate = rate;
+                const F: [f32; 5] = [60.0, 230.0, 910.0, 3600.0, 14000.0];
+                for i in 0..5 {
+                    let z = self.eq[i].z;
+                    self.eq[i].peaking(F[i], self.eq_gain[i], 0.9, rate as f32);
+                    self.eq[i].z = z;
+                }
+            }
+            // pozitif kazançta kırpılmayı önlemek için ön kısma
+            let maxg = self.eq_gain.iter().cloned().fold(0.0f32, f32::max);
+            let pre = 10f32.powf(-maxg * 0.6 / 20.0);
+            for s in self.a.iter_mut() {
+                *s *= pre;
+            }
+            for b in self.eq.iter_mut() {
+                b.process(&mut self.a);
+            }
+        }
         let (g, fc) = self.sleep_shape();
         if let Some(fc) = fc {
             self.lp.lowpass(fc, rate as f32);

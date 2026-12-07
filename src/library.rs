@@ -224,3 +224,47 @@ pub fn rescan(old: &[Track], mut progress: impl FnMut(usize, usize)) -> Vec<Trac
     }
     out
 }
+
+/// Gömülü kapak resmini (JPEG/PNG baytları) oku
+pub fn read_cover(path: &str) -> Option<Vec<u8>> {
+    let file = fs::File::open(path).ok()?;
+    let mss = MediaSourceStream::new(Box::new(file), Default::default());
+    let mut hint = Hint::new();
+    if let Some(ext) = Path::new(path).extension().and_then(|e| e.to_str()) {
+        hint.with_extension(ext);
+    }
+    let mut format = symphonia::default::get_probe().probe(&hint, mss, FormatOptions::default(), MetadataOptions::default()).ok()?;
+    let mut md = format.metadata();
+    let mut best: Option<Vec<u8>> = None;
+    let mut consider = |rev: &symphonia::core::meta::MetadataRevision| {
+        let mut all: Vec<&symphonia::core::meta::Visual> = rev.media.visuals.iter().collect();
+        for pt in &rev.per_track {
+            all.extend(pt.metadata.visuals.iter());
+        }
+        for v in all {
+            let front = matches!(v.usage, Some(symphonia::core::meta::StandardVisualKey::FrontCover));
+            if best.is_none() || front {
+                best = Some(v.data.to_vec());
+            }
+        }
+    };
+    if let Some(r) = md.current() {
+        consider(r);
+    }
+    while let Some(r) = md.pop() {
+        consider(&r);
+    }
+    if let Some(r) = md.current() {
+        consider(r);
+    }
+    if best.is_none() {
+        // klasördeki cover.jpg / folder.jpg
+        let dir = Path::new(path).parent()?;
+        for n in ["cover.jpg", "folder.jpg", "Cover.jpg", "Folder.jpg", "cover.png", "front.jpg", "AlbumArt.jpg"] {
+            if let Ok(b) = fs::read(dir.join(n)) {
+                return Some(b);
+            }
+        }
+    }
+    best
+}

@@ -204,35 +204,84 @@ def uleb(v):
             return out + bytes([b])
 
 
+SERVICE = "Lcom/ugur/ahenk/CalmaServisi;"
+CALLBACK = "Lcom/ugur/ahenk/MedyaGeriCagri;"
+FOCUS_IF = "Landroid/media/AudioManager$OnAudioFocusChangeListener;"
+SVC = "Landroid/app/Service;"
+MSCB = "Landroid/media/session/MediaSession$Callback;"
+INTENT = "Landroid/content/Intent;"
+
+
+def _shorty(t):
+    return t if len(t) == 1 else "L"
+
+
+# Sınıf tanımları: (sınıf, üst sınıf, arayüzler, [yöntemler])
+# yöntem: (ad, dönüş, [param], erişim, kod) ; kod = None (native) ya da
+#   (registers, ins, outs, [insn birimleri; ("M", sınıf, ad, dönüş, params) yöntem indeksi yer tutucu])
+def _kontrol(code):
+    # onPlay vb.: const/4 v0,#code ; const-wide/16 v1,#0 ; invoke-static {v0,v1,v2} nativeKontrol(IJ)V ; return-void
+    return (4, 1, 3, [(code << 12) | 0x12, 0x0116, 0x0000, 0x3071, ("M", CALLBACK, "nativeKontrol", "V", ["I", "J"]), 0x0210, 0x000e])
+
+
+CLASSES = [
+    (SERVICE, SVC, [FOCUS_IF], [
+        ("<init>", "V", [], 0x10001, (1, 1, 1, [0x1070, ("M", SVC, "<init>", "V", []), 0x0000, 0x000e])),
+        ("nativeKomut", "V", [SVC, INTENT], 0x109, None),
+        ("nativeOdak", "V", ["I"], 0x109, None),
+        ("onBind", "Landroid/os/IBinder;", [INTENT], 0x1, (3, 2, 0, [0x0012, 0x0011])),
+        ("onStartCommand", "I", [INTENT, "I", "I"], 0x1,
+         (5, 4, 2, [0x2071, ("M", SERVICE, "nativeKomut", "V", [SVC, INTENT]), 0x0021, 0x2012, 0x000f])),
+        ("onAudioFocusChange", "V", ["I"], 0x1,
+         (2, 2, 1, [0x1071, ("M", SERVICE, "nativeOdak", "V", ["I"]), 0x0001, 0x000e])),
+    ]),
+    (CALLBACK, MSCB, [], [
+        ("<init>", "V", [], 0x10001, (1, 1, 1, [0x1070, ("M", MSCB, "<init>", "V", []), 0x0000, 0x000e])),
+        ("nativeKontrol", "V", ["I", "J"], 0x109, None),
+        ("onPlay", "V", [], 0x1, _kontrol(1)),
+        ("onPause", "V", [], 0x1, _kontrol(2)),
+        ("onSkipToNext", "V", [], 0x1, _kontrol(3)),
+        ("onSkipToPrevious", "V", [], 0x1, _kontrol(4)),
+        ("onStop", "V", [], 0x1, _kontrol(5)),
+        # onSeekTo(J): const/4 v0,#6 ; invoke-static {v0,v2,v3} ; return-void
+        ("onSeekTo", "V", ["J"], 0x1, (4, 3, 3, [0x6012, 0x3071, ("M", CALLBACK, "nativeKontrol", "V", ["I", "J"]), 0x0320, 0x000e])),
+    ]),
+]
+
+
+def _mutf8_key(s):
+    return [ord(c) for c in s]
+
+
 def build_dex():
-    """
-    package com.ugur.ahenk;
-    public class CalmaServisi extends android.app.Service {
-        public CalmaServisi() { super(); }
-        public IBinder onBind(Intent i) { return null; }
-        public int onStartCommand(Intent i, int f, int id) { nativeKomut(this, i); return 2; }
-        public static native void nativeKomut(Service s, Intent i);
-    }
-    """
-    strings = ["<init>", "I", "ILII", "LL", "Landroid/app/Service;", "Landroid/content/Intent;",
-               "Landroid/os/IBinder;", "Lcom/ugur/ahenk/CalmaServisi;", "V", "VLL",
-               "nativeKomut", "onBind", "onStartCommand"]
-    assert strings == sorted(strings)
-    S = {s: i for i, s in enumerate(strings)}
-    types = ["I", "Landroid/app/Service;", "Landroid/content/Intent;", "Landroid/os/IBinder;",
-             "Lcom/ugur/ahenk/CalmaServisi;", "V"]
+    # --- tüm referansları topla
+    method_refs = set()
+    for cls, sup, ifs, meths in CLASSES:
+        for name, ret, params, acc, code in meths:
+            method_refs.add((cls, name, ret, tuple(params)))
+            if code:
+                for u in code[3]:
+                    if isinstance(u, tuple):
+                        method_refs.add((u[1], u[2], u[3], tuple(u[4])))
+    types = set()
+    protos = set()
+    for cls, sup, ifs, _ in CLASSES:
+        types.update([cls, sup] + ifs)
+    for c, n, r, ps in method_refs:
+        types.update([c, r] + list(ps))
+        protos.add((r, ps))
+    strings = set(types) | {n for _, n, _, _ in method_refs}
+    for r, ps in protos:
+        strings.add(_shorty(r) + "".join(_shorty(p) for p in ps))
+    strings = sorted(strings, key=_mutf8_key)
+    S = {x: i for i, x in enumerate(strings)}
+    types = sorted(types, key=lambda t: S[t])
     T = {t: i for i, t in enumerate(types)}
-    # protos: (shorty, return, params)
-    protos = [("ILII", "I", ["Landroid/content/Intent;", "I", "I"]),
-              ("LL", "Landroid/os/IBinder;", ["Landroid/content/Intent;"]),
-              ("V", "V", []),
-              ("VLL", "V", ["Landroid/app/Service;", "Landroid/content/Intent;"])]
-    CS = "Lcom/ugur/ahenk/CalmaServisi;"
-    methods = [("Landroid/app/Service;", "<init>", 2), (CS, "<init>", 2), (CS, "nativeKomut", 3),
-               (CS, "onBind", 1), (CS, "onStartCommand", 0)]
-    code_init = struct.pack("<HHHHII", 1, 1, 1, 0, 0, 4) + struct.pack("<HHHH", 0x1070, 0x0000, 0x0000, 0x000e)
-    code_bind = struct.pack("<HHHHII", 3, 2, 0, 0, 0, 2) + struct.pack("<HH", 0x0012, 0x0011)
-    code_start = struct.pack("<HHHHII", 5, 4, 2, 0, 0, 5) + struct.pack("<HHHHH", 0x2071, 0x0002, 0x0021, 0x2012, 0x000f)
+    protos = sorted(protos, key=lambda p: (T[p[0]], [T[x] for x in p[1]]))
+    P = {p: i for i, p in enumerate(protos)}
+    methods = sorted(method_refs, key=lambda m: (T[m[0]], S[m[1]], P[(m[2], m[3])]))
+    M = {m: i for i, m in enumerate(methods)}
+    classes = sorted(CLASSES, key=lambda c: T[c[0]])  # üst sınıflar framework'te, sıra serbest
 
     HDR = 0x70
     off = HDR
@@ -240,7 +289,7 @@ def build_dex():
     type_ids_off = off; off += 4 * len(types)
     proto_ids_off = off; off += 12 * len(protos)
     method_ids_off = off; off += 8 * len(methods)
-    class_defs_off = off; off += 32
+    class_defs_off = off; off += 32 * len(classes)
     data_off = off
     data = bytearray()
 
@@ -253,44 +302,71 @@ def build_dex():
         o = data_off + len(data)
         data.extend(b)
         return o
-    codes = [put(c) for c in (code_init, code_bind, code_start)]
-    code_off = codes[0]
+
+    # kod öğeleri
+    code_offs = {}
+    first_code = None
+    ncode = 0
+    for cls, sup, ifs, meths in classes:
+        for name, ret, params, acc, code in meths:
+            if not code:
+                continue
+            regs, ins, outs, units = code
+            words = []
+            for u in units:
+                words.append(M[(u[1], u[2], u[3], tuple(u[4]))] if isinstance(u, tuple) else u)
+            b = struct.pack("<HHHHII", regs, ins, outs, 0, 0, len(words)) + b"".join(struct.pack("<H", w) for w in words)
+            o = put(b)
+            first_code = first_code or o
+            ncode += 1
+            code_offs[(cls, name)] = o
+    # tip listeleri
     tl_offs = {}
     tl_first = None
-    for sh, ret, params in protos:
-        if params and tuple(params) not in tl_offs:
-            b = struct.pack("<I", len(params)) + b"".join(struct.pack("<H", T[p]) for p in params)
-            o = put(b)
-            tl_first = tl_first or o
-            tl_offs[tuple(params)] = o
+    lists = [tuple(p[1]) for p in protos if p[1]] + [tuple(c[2]) for c in classes if c[2]]
+    for lst in lists:
+        if lst in tl_offs:
+            continue
+        o = put(struct.pack("<I", len(lst)) + b"".join(struct.pack("<H", T[t]) for t in lst))
+        tl_first = tl_first or o
+        tl_offs[lst] = o
     sd_first = data_off + len(data)
     sd_offs = []
-    for s in strings:
+    for x in strings:
         sd_offs.append(data_off + len(data))
-        data.extend(uleb(len(s)) + s.encode() + b"\0")
-    cd_off = data_off + len(data)
-    cd = uleb(0) + uleb(0) + uleb(2) + uleb(2)
-    cd += uleb(1) + uleb(0x10001) + uleb(codes[0])
-    cd += uleb(1) + uleb(0x109) + uleb(0)
-    cd += uleb(3) + uleb(0x1) + uleb(codes[1])
-    cd += uleb(1) + uleb(0x1) + uleb(codes[2])
-    data.extend(cd)
+        data.extend(uleb(len(x)) + x.encode() + b"\0")
+    cd_first = data_off + len(data)
+    cd_offs = {}
+    for cls, sup, ifs, meths in classes:
+        cd_offs[cls] = data_off + len(data)
+        ms = [(M[(cls, n, r, tuple(ps))], acc, (cls, n)) for n, r, ps, acc, code in meths]
+        direct = sorted([m for m in ms if m[1] & 0x10008 or m[2][1] == "<init>"], key=lambda m: m[0])
+        virtual = sorted([m for m in ms if m not in direct], key=lambda m: m[0])
+        cd = uleb(0) + uleb(0) + uleb(len(direct)) + uleb(len(virtual))
+        for group in (direct, virtual):
+            prev = 0
+            for idx, acc, key in group:
+                cd += uleb(idx - prev) + uleb(acc) + uleb(code_offs.get(key, 0))
+                prev = idx
+        data.extend(cd)
     align4()
     map_off = data_off + len(data)
     entries = [(0x0000, 1, 0), (0x0001, len(strings), string_ids_off), (0x0002, len(types), type_ids_off),
                (0x0003, len(protos), proto_ids_off), (0x0005, len(methods), method_ids_off),
-               (0x0006, 1, class_defs_off), (0x2001, 3, code_off), (0x1001, len(tl_offs), tl_first),
-               (0x2002, len(strings), sd_first), (0x2000, 1, cd_off), (0x1000, 1, map_off)]
+               (0x0006, len(classes), class_defs_off), (0x2001, ncode, first_code), (0x1001, len(tl_offs), tl_first),
+               (0x2002, len(strings), sd_first), (0x2000, len(classes), cd_first), (0x1000, 1, map_off)]
     data.extend(struct.pack("<I", len(entries)) + b"".join(struct.pack("<HHII", t, 0, n, o) for t, n, o in entries))
 
     body = bytearray()
     body += b"".join(struct.pack("<I", o) for o in sd_offs)
     body += b"".join(struct.pack("<I", S[t]) for t in types)
-    for sh, ret, params in protos:
-        body += struct.pack("<III", S[sh], T[ret], tl_offs[tuple(params)] if params else 0)
-    for cls, name, pr in methods:
-        body += struct.pack("<HHI", T[cls], pr, S[name])
-    body += struct.pack("<IIIIIIII", T[CS], 0x1, T["Landroid/app/Service;"], 0, 0xFFFFFFFF, 0, cd_off, 0)
+    for r, ps in protos:
+        sh = _shorty(r) + "".join(_shorty(p) for p in ps)
+        body += struct.pack("<III", S[sh], T[r], tl_offs[tuple(ps)] if ps else 0)
+    for c, n, r, ps in methods:
+        body += struct.pack("<HHI", T[c], P[(r, ps)], S[n])
+    for cls, sup, ifs, meths in classes:
+        body += struct.pack("<IIIIIIII", T[cls], 0x1, T[sup], tl_offs[tuple(ifs)] if ifs else 0, 0xFFFFFFFF, 0, cd_offs[cls], 0)
     assert HDR + len(body) == data_off
     file_size = data_off + len(data)
     hdr = bytearray(b"dex\n035\0") + b"\0" * 4 + b"\0" * 20
@@ -300,9 +376,8 @@ def build_dex():
     hdr += struct.pack("<II", len(protos), proto_ids_off)
     hdr += struct.pack("<II", 0, 0)
     hdr += struct.pack("<II", len(methods), method_ids_off)
-    hdr += struct.pack("<II", 1, class_defs_off)
+    hdr += struct.pack("<II", len(classes), class_defs_off)
     hdr += struct.pack("<II", len(data), data_off)
-    assert len(hdr) == HDR
     dex = bytearray(hdr + body + data)
     dex[12:32] = hashlib.sha1(dex[32:]).digest()
     dex[8:12] = struct.pack("<I", zlib.adler32(bytes(dex[12:])) & 0xFFFFFFFF)

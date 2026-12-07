@@ -23,9 +23,15 @@
 ### Temel
 - MP3, FLAC, OGG/Vorbis, M4A/AAC, ALAC, WAV, AIFF (symphonia)
 - Boşluksuz çalma, ayarlanabilir çapraz geçiş (0–12 sn), analize dayalı ses seviyesi eşitleme
+- **Tekrar modları:** kapalı / tümü / tek şarkı
+- **5 bantlı ekolayzer** (60 Hz – 14 kHz) ve hazır ayarlar: Düz, Bas, Vokal, Tiz, Akustik, Gece, Kulaklık
+- **Kapak resmi:** gömülü kapak (ID3/FLAC/MP4) ya da klasördeki `cover.jpg`/`folder.jpg`; Çalıyor ekranında spektrumun ortasında, mini oynatıcıda ve bildirimde
+- **Düzenlenebilir kuyruk:** sıradakine dokununca atla, ✕ ile çıkar; uzun basma menüsünden "Sıradaki olarak çal" / "Kuyruğa ekle"
+- **Kilit ekranı ve Bluetooth/kulaklık düğmeleri:** MediaSession (meta veri, kapak, ilerleme çubuğu, oynat/duraklat/ileri/geri/ara)
+- **Ses odağı:** telefon çağrısında duraklar, bitince devam eder; başka uygulama müzik çalınca durur; navigasyon anonsunda sesi kısar
 - Dairesel canlı spektrum görselleştirici
-- Arka planda çalma: ön plan servisi + medya bildirimi (önceki / oynat-duraklat / sonraki)
-- Kulaklık çıkınca otomatik duraklatma, favoriler, çalma istatistikleri, kaldığın yerden devam
+- Arka planda çalma: ön plan servisi + medya bildirimi (önceki / oynat-duraklat / sonraki / kapat)
+- Kulaklık çıkınca otomatik duraklatma, favoriler, çalma istatistikleri, klasöre göre sıralama, kaldığın yerden devam
 
 ## Mimari
 
@@ -46,7 +52,8 @@
 
 ## Kullanım ipuçları
 
-- Şarkıya **uzun bas** → favorilere ekle/çıkar.
+- Şarkıya **uzun bas** → menü: sıradaki olarak çal, kuyruğa ekle, favori, bu şarkıdan Akış, Hızlı Tur.
+- Çalıyor ekranında sağ üstteki **♡** favoriye ekler; sağ alttaki döngü düğmesi tekrar modunu değiştirir.
 - **Geri tuşu** uygulamayı kapatmaz, arka plana alır; müzik sürer. Bildirimdeki **Kapat** ile tamamen durdurursun.
 - Çalıyor ekranında mod düğmesi **Sıralı → Karışık → Akış** arasında döner.
 
@@ -56,7 +63,8 @@ Bu proje, Google'ın SDK/NDK indirmelerine erişim olmayan bir ortamda geliştir
 
 - **Rust std**, `-Zbuild-std` ile kaynaktan `aarch64-linux-android` için derlenir.
 - **NDK yerine** `ndk/linker.sh` + `ndk/gen_stubs.py`: bionic'in sembol haritalarından (`ndk/maps`) taslak `libc/libm/libdl/liblog/libandroid/libaaudio` üretilir ve `clang` + `lld` ile bağlanır (API düzeyi kontrolüyle).
-- **aapt2/d8/apksigner yerine** `android/build_apk.py`: ikili `AndroidManifest.xml`, `resources.arsc`, servis sınıfı için elle üretilmiş `classes.dex`, hizalı ZIP ve **APK Signature Scheme v2** imzası.
+- **aapt2/d8/apksigner yerine** `android/build_apk.py`: ikili `AndroidManifest.xml`, `resources.arsc` (ikonlar + koyu tema), hizalı ZIP ve **APK Signature Scheme v2** imzası.
+- **Java/Kotlin yerine** `classes.dex` doğrudan Dalvik bayt koduyla üretilir: `CalmaServisi` (ön plan servisi + ses odağı dinleyicisi) ve `MedyaGeriCagri` (MediaSession geri çağrıları). Her yöntem tek iş yapar: Rust tarafındaki `extern "system"` fonksiyonunu çağırır.
 
 Gerekenler: Rust (stable + `rust-src`), `clang-18`/`lld`, Python 3 + `cryptography`.
 

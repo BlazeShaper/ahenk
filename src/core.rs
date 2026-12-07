@@ -46,6 +46,43 @@ impl Mode {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Tekrar {
+    Kapali,
+    Tumu,
+    Tek,
+}
+
+impl Tekrar {
+    pub fn name(self) -> &'static str {
+        match self {
+            Tekrar::Kapali => "Tekrar kapalı",
+            Tekrar::Tumu => "Tümünü tekrarla",
+            Tekrar::Tek => "Bu şarkıyı tekrarla",
+        }
+    }
+    fn code(self) -> &'static str {
+        match self {
+            Tekrar::Kapali => "0",
+            Tekrar::Tumu => "1",
+            Tekrar::Tek => "2",
+        }
+    }
+    fn wraps(self) -> bool {
+        self != Tekrar::Kapali
+    }
+}
+
+pub const EQ_PRESETS: [(&str, [f32; 5]); 7] = [
+    ("Düz", [0.0, 0.0, 0.0, 0.0, 0.0]),
+    ("Bas", [6.0, 3.5, 0.0, 0.0, 0.5]),
+    ("Vokal", [-2.0, -1.0, 2.5, 3.0, 1.0]),
+    ("Tiz", [0.0, 0.0, 0.0, 3.0, 5.5]),
+    ("Akustik", [3.0, 1.0, 1.5, 2.0, 2.5]),
+    ("Gece", [-3.0, -1.0, 1.0, 0.0, -4.0]),
+    ("Kulaklık", [3.5, 0.5, -1.0, 1.0, 3.0]),
+];
+
 #[derive(Clone, Default, Debug)]
 pub struct Stat {
     pub plays: u32,
@@ -98,7 +135,9 @@ pub struct Ctrl {
     pub pos: usize,
     pub mode: Mode,
     pub skim: bool,
-    pub repeat: bool,
+    pub repeat: Tekrar,
+    pub eq: [f32; 5],
+    pub eq_preset: String,
     pub xfade: f32,
     pub normalize: bool,
     pub stats: HashMap<String, Stat>,
@@ -117,6 +156,8 @@ pub struct Core {
     pub scan: Mutex<(usize, usize, bool)>,
     pub analysis: Mutex<(usize, usize)>,
     pub lib_version: AtomicU64,
+    /// çalan parçanın kapak resmi (yol, baytlar)
+    pub cover: Mutex<(String, Option<Arc<Vec<u8>>>)>,
     workers_started: Mutex<bool>,
 }
 
@@ -159,7 +200,9 @@ pub fn core(data_dir: PathBuf) -> Arc<Core> {
             pos: 0,
             mode: Mode::Sirali,
             skim: false,
-            repeat: true,
+            repeat: Tekrar::Tumu,
+            eq: [0.0; 5],
+            eq_preset: "Düz".into(),
             xfade: 4.0,
             normalize: true,
             stats: load_stats(&data_dir),
@@ -178,11 +221,13 @@ pub fn core(data_dir: PathBuf) -> Arc<Core> {
             scan: Mutex::new((0, 0, false)),
             analysis: Mutex::new((0, 0)),
             lib_version: AtomicU64::new(1),
+            cover: Mutex::new((String::new(), None)),
             workers_started: Mutex::new(false),
         });
         {
-            let xf = c.ctrl.lock().unwrap().xfade;
-            c.engine.send(Cmd::Crossfade(xf));
+            let ctrl = c.ctrl.lock().unwrap();
+            c.engine.send(Cmd::Crossfade(ctrl.xfade));
+            c.engine.send(Cmd::Eq(ctrl.eq));
         }
         // son kalınan parçayı duraklatılmış yükle
         {
@@ -201,6 +246,23 @@ pub fn core(data_dir: PathBuf) -> Arc<Core> {
     .clone()
 }
 
+impl Core {
+    /// Çalan parçanın kapağı (gerekirse okunur, önbelleğe alınır)
+    pub fn current_cover(&self) -> (String, Option<Arc<Vec<u8>>>) {
+        let path = self.status().path.lock().unwrap().clone();
+        {
+            let c = self.cover.lock().unwrap();
+            if c.0 == path {
+                return c.clone();
+            }
+        }
+        let data = if path.is_empty() { None } else { library::read_cover(&path).map(Arc::new) };
+        let v = (path, data);
+        *self.cover.lock().unwrap() = v.clone();
+        v
+    }
+}
+
 pub fn try_core() -> Option<Arc<Core>> {
     CORE.get().cloned()
 }
@@ -209,6 +271,8 @@ fn conductor(c: Arc<Core>, rx: Receiver<Event>) {
     let mut last_save = Instant::now();
     let mut shown: (String, bool) = (String::new(), false);
     let mut paused_since = Instant::now();
+    let mut shown_pos = 0.0f64;
+    let mut shown_at = Instant::now();
     loop {
         match rx.recv_timeout(Duration::from_millis(700)) {
             Ok(ev) => c.on_event(ev),
@@ -230,10 +294,23 @@ fn conductor(c: Arc<Core>, rx: Receiver<Event>) {
             }
         }
         if crate::service::is_running() {
+            let pos = c.status().pos();
+            // beklenen konumdan sapma (arama) → kilit ekranı çubuğunu güncelle
+            let expected = shown_pos + if shown.1 { shown_at.elapsed().as_secs_f64() } else { 0.0 };
             if (path.clone(), playing) != shown {
+                if playing && !shown.1 {
+                    crate::service::request_focus();
+                }
                 let (t, x, p) = c.notification_info();
-                crate::service::post(&t, &x, p);
+                let (_, cover) = c.current_cover();
+                crate::service::post(&t, &x, p, (c.status().dur() * 1000.0) as i64, (pos * 1000.0) as i64, cover.as_deref().map(|v| v.as_slice()));
                 shown = (path, playing);
+                shown_pos = pos;
+                shown_at = Instant::now();
+            } else if (pos - expected).abs() > 2.0 {
+                crate::service::update_state(playing, (pos * 1000.0) as i64);
+                shown_pos = pos;
+                shown_at = Instant::now();
             }
             if !playing && paused_since.elapsed() > Duration::from_secs(600) {
                 crate::service::stop();
@@ -361,6 +438,129 @@ impl Core {
         // sıradaki, Started olayında ayarlanır
     }
 
+    pub fn cycle_repeat(&self) -> Tekrar {
+        let mut ctrl = self.ctrl.lock().unwrap();
+        ctrl.repeat = match ctrl.repeat {
+            Tekrar::Kapali => Tekrar::Tumu,
+            Tekrar::Tumu => Tekrar::Tek,
+            Tekrar::Tek => Tekrar::Kapali,
+        };
+        ctrl.dirty = true;
+        let r = ctrl.repeat;
+        self.update_next(&mut ctrl);
+        r
+    }
+
+    pub fn set_eq(&self, gains: [f32; 5], preset: &str) {
+        let mut ctrl = self.ctrl.lock().unwrap();
+        ctrl.eq = gains;
+        ctrl.eq_preset = preset.to_string();
+        ctrl.dirty = true;
+        self.engine.send(Cmd::Eq(gains));
+    }
+
+    /// Şarkıyı şu ankinin hemen arkasına ekle
+    pub fn play_next(&self, path: &str) {
+        let mut ctrl = self.ctrl.lock().unwrap();
+        if ctrl.queue.is_empty() {
+            drop(ctrl);
+            self.play_list(vec![path.to_string()], 0);
+            return;
+        }
+        let at = ctrl.pos + 1;
+        ctrl.queue.insert(at, path.to_string());
+        ctrl.dirty = true;
+        self.update_next(&mut ctrl);
+        ctrl.toast("Sıradaki olarak eklendi");
+    }
+
+    /// Kuyruğun sonuna ekle
+    pub fn enqueue(&self, path: &str) {
+        let mut ctrl = self.ctrl.lock().unwrap();
+        if ctrl.queue.is_empty() {
+            drop(ctrl);
+            self.play_list(vec![path.to_string()], 0);
+            return;
+        }
+        ctrl.queue.push(path.to_string());
+        ctrl.dirty = true;
+        self.update_next(&mut ctrl);
+        ctrl.toast("Kuyruğa eklendi");
+    }
+
+    /// Kuyruktaki bir parçaya atla
+    pub fn jump_to(&self, idx: usize) {
+        let mut ctrl = self.ctrl.lock().unwrap();
+        if idx < ctrl.queue.len() {
+            ctrl.pos = idx;
+            self.load_current(&mut ctrl, true);
+        }
+    }
+
+    /// Kuyruktan çıkar (çalan parça çıkarılamaz)
+    pub fn remove_from_queue(&self, idx: usize) {
+        let mut ctrl = self.ctrl.lock().unwrap();
+        if idx < ctrl.queue.len() && idx != ctrl.pos {
+            ctrl.queue.remove(idx);
+            if idx < ctrl.pos {
+                ctrl.pos -= 1;
+            }
+            ctrl.dirty = true;
+            self.update_next(&mut ctrl);
+        }
+    }
+
+    /// Ses odağı (telefon çağrısı, başka uygulama): Android'den gelen olay
+    pub fn on_audio_focus(&self, change: i32) {
+        use std::sync::atomic::AtomicBool;
+        static TRANSIENT: AtomicBool = AtomicBool::new(false);
+        let st = self.status();
+        match change {
+            // KAYIP: başka uygulama müziği aldı
+            -1 => {
+                TRANSIENT.store(false, Relaxed);
+                self.engine.send(Cmd::Pause);
+            }
+            // geçici kayıp (çağrı vb.)
+            -2 => {
+                if st.playing.load(Relaxed) {
+                    TRANSIENT.store(true, Relaxed);
+                    self.engine.send(Cmd::Pause);
+                }
+            }
+            // kısarak devam (navigasyon anonsu)
+            -3 => st.duck.store(true, Relaxed),
+            // odak geri geldi
+            1 => {
+                st.duck.store(false, Relaxed);
+                if TRANSIENT.swap(false, Relaxed) {
+                    self.engine.send(Cmd::Play);
+                }
+            }
+            _ => {}
+        }
+        log::info!("ses odağı: {change}");
+    }
+
+    /// Medya oturumu (kilit ekranı, kulaklık, Bluetooth) komutları
+    pub fn media_control(&self, code: i32, arg: i64) {
+        match code {
+            1 => {
+                if self.status().loaded.load(Relaxed) {
+                    self.engine.send(Cmd::Play)
+                } else {
+                    self.toggle()
+                }
+            }
+            2 => self.engine.send(Cmd::Pause),
+            3 => self.next(),
+            4 => self.prev(),
+            5 => self.close_playback(),
+            6 => self.seek(arg as f64 / 1000.0),
+            _ => {}
+        }
+    }
+
     /// Bildirimdeki "Kapat": duraklat, sıradaki tetiklenmesin
     pub fn close_playback(&self) {
         self.engine.send(Cmd::Pause);
@@ -407,7 +607,7 @@ impl Core {
                 let at = ctrl.pos + 1;
                 let ql = ctrl.queue.len();
                 ctrl.queue.truncate(at.min(ql));
-                if ctrl.repeat && ctrl.mode != Mode::Akis && at >= ctrl.queue.len() {
+                if ctrl.repeat.wraps() && ctrl.mode != Mode::Akis && at >= ctrl.queue.len() {
                     // başa sar
                     if let Some(i) = ctrl.queue.iter().position(|x| *x == n) {
                         ctrl.pos = i;
@@ -524,7 +724,7 @@ impl Core {
             _ => {
                 if ctrl.pos + 1 < ctrl.queue.len() {
                     Some(ctrl.queue[ctrl.pos + 1].clone())
-                } else if ctrl.repeat && !ctrl.skim {
+                } else if ctrl.repeat.wraps() && !ctrl.skim {
                     if ctrl.mode == Mode::Karisik {
                         let cur = ctrl.queue[ctrl.pos].clone();
                         let mut q = std::mem::take(&mut ctrl.queue);
@@ -599,6 +799,12 @@ impl Core {
     }
 
     fn update_next(&self, ctrl: &mut Ctrl) {
+        if ctrl.repeat == Tekrar::Tek && !ctrl.skim {
+            // aynı şarkı başa sarıp tekrar çalsın
+            let spec = ctrl.current().cloned().map(|c| self.spec_for(ctrl, &c, false, 0.0));
+            self.engine.send(Cmd::SetNext(spec));
+            return;
+        }
         let next = self.compute_next(ctrl);
         if let (Mode::Akis, Some(n)) = (ctrl.mode, &next) {
             if ctrl.pos + 1 >= ctrl.queue.len() {
@@ -734,11 +940,13 @@ impl Core {
         ctrl.dirty = false;
         let pos = self.status().pos();
         let mut s = format!(
-            "mod={}\nxfade={}\nnorm={}\nrepeat={}\npos={}\nsaniye={:.1}\n",
+            "mod={}\nxfade={}\nnorm={}\ntekrar={}\neq={}\neqad={}\npos={}\nsaniye={:.1}\n",
             ctrl.mode.code(),
             ctrl.xfade,
             ctrl.normalize as u8,
-            ctrl.repeat as u8,
+            ctrl.repeat.code(),
+            ctrl.eq.iter().map(|g| format!("{g:.1}")).collect::<Vec<_>>().join(","),
+            ctrl.eq_preset,
             ctrl.pos,
             pos
         );
@@ -784,7 +992,19 @@ fn load_state(dir: &std::path::Path, ctrl: &mut Ctrl) -> f64 {
             "mod" => ctrl.mode = Mode::from_code(v),
             "xfade" => ctrl.xfade = v.parse().unwrap_or(4.0),
             "norm" => ctrl.normalize = v == "1",
-            "repeat" => ctrl.repeat = v == "1",
+            "tekrar" => {
+                ctrl.repeat = match v {
+                    "0" => Tekrar::Kapali,
+                    "2" => Tekrar::Tek,
+                    _ => Tekrar::Tumu,
+                }
+            }
+            "eq" => {
+                for (i, x) in v.split(',').enumerate().take(5) {
+                    ctrl.eq[i] = x.parse().unwrap_or(0.0);
+                }
+            }
+            "eqad" => ctrl.eq_preset = v.to_string(),
             "pos" => ctrl.pos = v.parse().unwrap_or(0),
             "saniye" => secs = v.parse().unwrap_or(0.0),
             "q" => ctrl.queue.push(v.to_string()),
