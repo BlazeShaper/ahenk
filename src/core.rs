@@ -2,7 +2,7 @@
 //! Hızlı Tur, istatistikler ve kalıcı durum. UI'dan bağımsız bir "orkestra şefi"
 //! iş parçacığı sayesinde ekran kapalıyken de sıradaki parça seçilir.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering::*};
@@ -138,6 +138,10 @@ pub struct Ctrl {
     pub repeat: Tekrar,
     pub eq: [f32; 5],
     pub eq_preset: String,
+    pub playlists: BTreeMap<String, Vec<String>>,
+    /// 0 koyu, 1 AMOLED, 2 açık
+    pub tema: u8,
+    pub vurgu: u8,
     pub xfade: f32,
     pub normalize: bool,
     pub stats: HashMap<String, Stat>,
@@ -203,6 +207,9 @@ pub fn core(data_dir: PathBuf) -> Arc<Core> {
             repeat: Tekrar::Tumu,
             eq: [0.0; 5],
             eq_preset: "Düz".into(),
+            playlists: load_playlists(&data_dir),
+            tema: 0,
+            vurgu: 0,
             xfade: 4.0,
             normalize: true,
             stats: load_stats(&data_dir),
@@ -436,6 +443,207 @@ impl Core {
         self.engine.send(Cmd::Load(spec, autoplay));
         ctrl.dirty = true;
         // sıradaki, Started olayında ayarlanır
+    }
+
+    // ------------------------------------------------ çalma listeleri
+
+    pub fn create_playlist(&self, name: &str) -> bool {
+        let name = name.trim().replace('\t', " ");
+        if name.is_empty() {
+            return false;
+        }
+        let mut ctrl = self.ctrl.lock().unwrap();
+        if ctrl.playlists.contains_key(&name) {
+            ctrl.toast("Bu adda bir liste zaten var");
+            return false;
+        }
+        ctrl.playlists.insert(name, vec![]);
+        ctrl.dirty = true;
+        true
+    }
+
+    pub fn add_to_playlist(&self, name: &str, path: &str) {
+        let mut ctrl = self.ctrl.lock().unwrap();
+        let added = {
+            let l = ctrl.playlists.entry(name.to_string()).or_default();
+            if l.iter().any(|p| p == path) {
+                false
+            } else {
+                l.push(path.to_string());
+                true
+            }
+        };
+        ctrl.dirty = true;
+        ctrl.toast(if added { format!("\"{name}\" listesine eklendi") } else { format!("Zaten \"{name}\" listesinde") });
+    }
+
+    pub fn remove_from_playlist(&self, name: &str, idx: usize) {
+        let mut ctrl = self.ctrl.lock().unwrap();
+        if let Some(l) = ctrl.playlists.get_mut(name) {
+            if idx < l.len() {
+                l.remove(idx);
+            }
+        }
+        ctrl.dirty = true;
+    }
+
+    pub fn delete_playlist(&self, name: &str) {
+        let mut ctrl = self.ctrl.lock().unwrap();
+        ctrl.playlists.remove(name);
+        ctrl.dirty = true;
+        ctrl.toast(format!("\"{name}\" silindi"));
+    }
+
+    pub fn save_queue_as(&self, name: &str) {
+        let name = name.trim().replace('\t', " ");
+        if name.is_empty() {
+            return;
+        }
+        let mut ctrl = self.ctrl.lock().unwrap();
+        let q = ctrl.queue.clone();
+        let n = q.len();
+        ctrl.playlists.insert(name.clone(), q);
+        ctrl.dirty = true;
+        ctrl.toast(format!("Kuyruk \"{name}\" olarak kaydedildi ({n} şarkı)"));
+    }
+
+    // ------------------------------------------------ etiket düzenleme
+
+    /// Etiketleri dosyaya yaz; izin yoksa izin sayfasını açar ve false döner
+    pub fn edit_tags(&self, path: &str, title: &str, artist: &str, album: &str) -> bool {
+        if *self.status().path.lock().unwrap() == path && self.status().loaded.load(Relaxed) {
+            self.ctrl.lock().unwrap().toast("Çalan şarkının etiketi düzenlenemez; önce başka şarkıya geç.");
+            return false;
+        }
+        if !crate::platform::has_all_files_access() {
+            crate::platform::request_all_files_access();
+            self.ctrl.lock().unwrap().toast("Dosyaya yazmak için \"Tüm dosyalara erişim\" iznini aç, sonra tekrar Kaydet'e bas.");
+            return false;
+        }
+        match library::write_tags(path, title, artist, album) {
+            Ok(()) => {
+                {
+                    let mut lib = self.lib.write().unwrap();
+                    if let Some(&i) = lib.by_path.get(path) {
+                        let mt = fs::metadata(path)
+                            .ok()
+                            .and_then(|m| m.modified().ok())
+                            .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+                            .map(|d| d.as_secs())
+                            .unwrap_or(0);
+                        let sz = fs::metadata(path).map(|m| m.len()).unwrap_or(0);
+                        let t = &mut lib.tracks[i];
+                        if !title.trim().is_empty() {
+                            t.title = title.trim().to_string();
+                        }
+                        t.artist = artist.trim().to_string();
+                        t.album = album.trim().to_string();
+                        t.mtime = mt;
+                        t.size = sz;
+                    }
+                    library::save_cache(&self.data_dir, &lib.tracks);
+                }
+                self.lib_version.fetch_add(1, Relaxed);
+                self.ctrl.lock().unwrap().toast("Etiketler kaydedildi");
+                true
+            }
+            Err(e) => {
+                self.ctrl.lock().unwrap().toast(format!("Kaydedilemedi: {e}"));
+                false
+            }
+        }
+    }
+
+    pub fn set_theme(&self, tema: u8, vurgu: u8) {
+        let mut ctrl = self.ctrl.lock().unwrap();
+        ctrl.tema = tema;
+        ctrl.vurgu = vurgu;
+        ctrl.dirty = true;
+    }
+
+    // ------------------------------------------------ Android Auto / sesli arama
+
+    /// Auto gezinme kategorileri: (kimlik, başlık, alt başlık)
+    pub fn auto_categories(&self) -> Vec<(String, String, String)> {
+        let ctrl = self.ctrl.lock().unwrap();
+        let mut v = vec![
+            ("akis".to_string(), "Akış".to_string(), "Rastgele bir şarkıdan benzer sesle sonsuz".to_string()),
+            ("kat:son".into(), "Son eklenenler".into(), String::new()),
+            ("kat:fav".into(), "Favoriler".into(), String::new()),
+            ("kat:cok".into(), "En çok çalınanlar".into(), String::new()),
+            ("kat:tum".into(), "Tüm şarkılar".into(), String::new()),
+        ];
+        for (name, items) in &ctrl.playlists {
+            v.push((format!("liste:{name}"), name.clone(), format!("{} şarkı", items.len())));
+        }
+        v
+    }
+
+    /// Bir kategorinin şarkı yolları
+    pub fn auto_tracks(&self, cat: &str) -> Vec<String> {
+        let stats = self.ctrl.lock().unwrap().stats.clone();
+        let lib = self.lib.read().unwrap();
+        let mut v: Vec<&Track> = lib.tracks.iter().collect();
+        match cat {
+            "kat:son" => {
+                v.sort_by_key(|t| std::cmp::Reverse(t.mtime));
+                v.truncate(100);
+            }
+            "kat:fav" => v.retain(|t| stats.get(&t.path).map(|s| s.fav).unwrap_or(false)),
+            "kat:cok" => {
+                v.retain(|t| stats.get(&t.path).map(|s| s.plays > 0).unwrap_or(false));
+                v.sort_by_key(|t| std::cmp::Reverse(stats.get(&t.path).map(|s| s.plays).unwrap_or(0)));
+                v.truncate(100);
+            }
+            "kat:tum" => v.sort_by_key(|t| t.title.to_lowercase()),
+            c if c.starts_with("liste:") => {
+                drop(lib);
+                return self.ctrl.lock().unwrap().playlists.get(&c[6..]).cloned().unwrap_or_default();
+            }
+            _ => v.clear(),
+        }
+        v.iter().map(|t| t.path.clone()).collect()
+    }
+
+    /// Auto'dan veya sesli asistandan çal
+    pub fn media_request(&self, code: i32, s: &str) {
+        log::info!("medya isteği {code}: {s}");
+        if code == 7 {
+            // parca:<kategori>\x1f<indeks>  ya da  akis
+            if s == "akis" {
+                let paths: Vec<String> = self.lib.read().unwrap().tracks.iter().map(|t| t.path.clone()).collect();
+                if !paths.is_empty() {
+                    let i = (now_secs() as usize) % paths.len();
+                    self.play_flow_from(&paths[i]);
+                }
+            } else if let Some(rest) = s.strip_prefix("parca:") {
+                if let Some((cat, idx)) = rest.rsplit_once('\u{1f}') {
+                    let paths = self.auto_tracks(cat);
+                    let i: usize = idx.parse().unwrap_or(0);
+                    if self.ctrl.lock().unwrap().mode == Mode::Akis {
+                        self.set_mode(Mode::Sirali);
+                    }
+                    self.play_list(paths, i);
+                }
+            }
+        } else if code == 6 {
+            // sesli arama: "X çal"
+            let q = s.to_lowercase();
+            let lib = self.lib.read().unwrap();
+            let hits: Vec<String> = if q.trim().is_empty() {
+                lib.tracks.iter().map(|t| t.path.clone()).collect()
+            } else {
+                lib.tracks
+                    .iter()
+                    .filter(|t| t.title.to_lowercase().contains(&q) || t.artist.to_lowercase().contains(&q) || t.album.to_lowercase().contains(&q))
+                    .map(|t| t.path.clone())
+                    .collect()
+            };
+            drop(lib);
+            if !hits.is_empty() {
+                self.play_list(hits, 0);
+            }
+        }
     }
 
     pub fn cycle_repeat(&self) -> Tekrar {
@@ -940,13 +1148,15 @@ impl Core {
         ctrl.dirty = false;
         let pos = self.status().pos();
         let mut s = format!(
-            "mod={}\nxfade={}\nnorm={}\ntekrar={}\neq={}\neqad={}\npos={}\nsaniye={:.1}\n",
+            "mod={}\nxfade={}\nnorm={}\ntekrar={}\neq={}\neqad={}\ntema={}\nvurgu={}\npos={}\nsaniye={:.1}\n",
             ctrl.mode.code(),
             ctrl.xfade,
             ctrl.normalize as u8,
             ctrl.repeat.code(),
             ctrl.eq.iter().map(|g| format!("{g:.1}")).collect::<Vec<_>>().join(","),
             ctrl.eq_preset,
+            ctrl.tema,
+            ctrl.vurgu,
             ctrl.pos,
             pos
         );
@@ -959,6 +1169,16 @@ impl Core {
             st += &format!("{}\t{}\t{}\t{}\t{}\n", p, x.plays, x.last, x.fav as u8, x.skips);
         }
         let _ = fs::write(self.data_dir.join("istatistik.tsv"), st);
+        let mut pl = String::new();
+        for (name, items) in &ctrl.playlists {
+            if items.is_empty() {
+                pl += &format!("{name}\t\n");
+            }
+            for it in items {
+                pl += &format!("{name}\t{it}\n");
+            }
+        }
+        let _ = fs::write(self.data_dir.join("listeler.tsv"), pl);
     }
 
     pub fn notification_info(&self) -> (String, String, bool) {
@@ -1005,6 +1225,8 @@ fn load_state(dir: &std::path::Path, ctrl: &mut Ctrl) -> f64 {
                 }
             }
             "eqad" => ctrl.eq_preset = v.to_string(),
+            "tema" => ctrl.tema = v.parse().unwrap_or(0),
+            "vurgu" => ctrl.vurgu = v.parse().unwrap_or(0),
             "pos" => ctrl.pos = v.parse().unwrap_or(0),
             "saniye" => secs = v.parse().unwrap_or(0.0),
             "q" => ctrl.queue.push(v.to_string()),
@@ -1015,6 +1237,21 @@ fn load_state(dir: &std::path::Path, ctrl: &mut Ctrl) -> f64 {
         ctrl.pos = 0;
     }
     secs
+}
+
+fn load_playlists(dir: &std::path::Path) -> BTreeMap<String, Vec<String>> {
+    let mut m: BTreeMap<String, Vec<String>> = BTreeMap::new();
+    if let Ok(s) = fs::read_to_string(dir.join("listeler.tsv")) {
+        for line in s.lines() {
+            if let Some((name, path)) = line.split_once('\t') {
+                let e = m.entry(name.to_string()).or_default();
+                if !path.is_empty() {
+                    e.push(path.to_string());
+                }
+            }
+        }
+    }
+    m
 }
 
 fn load_stats(dir: &std::path::Path) -> HashMap<String, Stat> {

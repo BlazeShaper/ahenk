@@ -84,10 +84,41 @@ pub fn init() {
         let name2 = env.new_string("com.ugur.ahenk.MedyaGeriCagri")?;
         let cls2 = env.call_method(&cl, jni_str!("loadClass"), jni_sig!("(Ljava/lang/String;)Ljava/lang/Class;"), &[(&name2).into()])?.l()?;
         let cls2: JClass = unsafe { JClass::from_raw(env, cls2.into_raw()) };
-        let m2 = [unsafe { NativeMethod::from_raw_parts(jni_str!("nativeKontrol"), jni_str!("(IJ)V"), native_kontrol as *mut c_void) }];
+        let m2 = [
+            unsafe { NativeMethod::from_raw_parts(jni_str!("nativeKontrol"), jni_str!("(IJ)V"), native_kontrol as *mut c_void) },
+            unsafe { NativeMethod::from_raw_parts(jni_str!("nativeMedya"), jni_str!("(ILjava/lang/String;)V"), native_medya as *mut c_void) },
+        ];
         unsafe { env.register_native_methods(&cls2, &m2)? };
         let g2 = env.new_global_ref(&cls2)?;
         *CB_CLASS.lock().unwrap() = Some(g2);
+        // Android Auto gezinme servisi
+        let name3 = env.new_string("com.ugur.ahenk.AutoServisi")?;
+        let cls3 = env.call_method(&cl, jni_str!("loadClass"), jni_sig!("(Ljava/lang/String;)Ljava/lang/Class;"), &[(&name3).into()])?.l()?;
+        let cls3: JClass = unsafe { JClass::from_raw(env, cls3.into_raw()) };
+        let m3 = [
+            unsafe {
+                NativeMethod::from_raw_parts(
+                    jni_str!("nativeAutoOlustur"),
+                    jni_str!("(Landroid/service/media/MediaBrowserService;)V"),
+                    native_auto_olustur as *mut c_void,
+                )
+            },
+            unsafe {
+                NativeMethod::from_raw_parts(
+                    jni_str!("nativeAutoKok"),
+                    jni_str!("()Landroid/service/media/MediaBrowserService$BrowserRoot;"),
+                    native_auto_kok as *mut c_void,
+                )
+            },
+            unsafe {
+                NativeMethod::from_raw_parts(
+                    jni_str!("nativeAutoCocuklar"),
+                    jni_str!("(Ljava/lang/String;Landroid/service/media/MediaBrowserService$Result;)V"),
+                    native_auto_cocuklar as *mut c_void,
+                )
+            },
+        ];
+        unsafe { env.register_native_methods(&cls3, &m3)? };
         std::mem::forget(act);
         log::info!("CalmaServisi kaydedildi");
         Ok(())
@@ -156,6 +187,96 @@ extern "system" fn native_kontrol(_env: *mut jni::sys::JNIEnv, _cls: jclass, cod
     if let Some(c) = crate::core::try_core() {
         c.media_control(code, arg);
     }
+}
+
+fn jstring_arg(env: &mut Env<'_>, raw: jobject) -> jni::errors::Result<String> {
+    if raw.is_null() {
+        return Ok(String::new());
+    }
+    let s: JString = unsafe { JString::from_raw(env, raw) };
+    let r = s.try_to_string(env);
+    std::mem::forget(s);
+    r
+}
+
+extern "system" fn native_medya(_env: *mut jni::sys::JNIEnv, _cls: jclass, code: jni::sys::jint, arg: jobject) {
+    let s = run("nativeMedya", |env| jstring_arg(env, arg)).unwrap_or_default();
+    if let Some(c) = crate::core::try_core() {
+        // ağır iş: ana iş parçacığını bekletme
+        std::thread::spawn(move || c.media_request(code, &s));
+    }
+}
+
+extern "system" fn native_auto_olustur(_env: *mut jni::sys::JNIEnv, _cls: jclass, svc: jobject) {
+    run("Auto oluştur", |env| {
+        let s = unsafe { JObject::from_raw(env, svc) };
+        ensure_session(env, &s)?;
+        if let Some(ses) = SESSION.lock().unwrap().as_ref() {
+            let tok = env.call_method(ses.as_obj(), jni_str!("getSessionToken"), jni_sig!("()Landroid/media/session/MediaSession$Token;"), &[])?.l()?;
+            env.call_method(&s, jni_str!("setSessionToken"), jni_sig!("(Landroid/media/session/MediaSession$Token;)V"), &[(&tok).into()])?;
+        }
+        std::mem::forget(s);
+        log::info!("Android Auto bağlandı");
+        Ok(())
+    });
+}
+
+extern "system" fn native_auto_kok(_env: *mut jni::sys::JNIEnv, _cls: jclass) -> jobject {
+    run("Auto kök", |env| {
+        let id = env.new_string("kok")?;
+        let root = env.new_object(
+            jni_str!("android/service/media/MediaBrowserService$BrowserRoot"),
+            jni_sig!("(Ljava/lang/String;Landroid/os/Bundle;)V"),
+            &[(&id).into(), JValue::Object(&JObject::null())],
+        )?;
+        Ok(root.into_raw())
+    })
+    .unwrap_or(std::ptr::null_mut())
+}
+
+fn media_item<'j>(env: &mut Env<'j>, id: &str, title: &str, sub: &str, flags: i32) -> jni::errors::Result<JObject<'j>> {
+    let b = env.new_object(jni_str!("android/media/MediaDescription$Builder"), jni_sig!("()V"), &[])?;
+    let jid = env.new_string(id)?;
+    let jt = env.new_string(title)?;
+    env.call_method(&b, jni_str!("setMediaId"), jni_sig!("(Ljava/lang/String;)Landroid/media/MediaDescription$Builder;"), &[(&jid).into()])?;
+    env.call_method(&b, jni_str!("setTitle"), jni_sig!("(Ljava/lang/CharSequence;)Landroid/media/MediaDescription$Builder;"), &[(&jt).into()])?;
+    if !sub.is_empty() {
+        let js = env.new_string(sub)?;
+        env.call_method(&b, jni_str!("setSubtitle"), jni_sig!("(Ljava/lang/CharSequence;)Landroid/media/MediaDescription$Builder;"), &[(&js).into()])?;
+    }
+    let d = env.call_method(&b, jni_str!("build"), jni_sig!("()Landroid/media/MediaDescription;"), &[])?.l()?;
+    env.new_object(jni_str!("android/media/browse/MediaBrowser$MediaItem"), jni_sig!("(Landroid/media/MediaDescription;I)V"), &[(&d).into(), JValue::Int(flags)])
+}
+
+extern "system" fn native_auto_cocuklar(_env: *mut jni::sys::JNIEnv, _cls: jclass, parent: jobject, result: jobject) {
+    run("Auto içerik", |env| {
+        let parent = jstring_arg(env, parent)?;
+        let res = unsafe { JObject::from_raw(env, result) };
+        let list = env.new_object(jni_str!("java/util/ArrayList"), jni_sig!("()V"), &[])?;
+        if let Some(c) = crate::core::try_core() {
+            if parent == "kok" {
+                for (id, title, sub) in c.auto_categories() {
+                    let flags = if id == "akis" { 2 } else { 1 };
+                    let it = media_item(env, &id, &title, &sub, flags)?;
+                    env.call_method(&list, jni_str!("add"), jni_sig!("(Ljava/lang/Object;)Z"), &[(&it).into()])?;
+                    env.delete_local_ref(it);
+                }
+            } else {
+                let paths = c.auto_tracks(&parent);
+                let lib = c.lib.read().unwrap();
+                for (i, p) in paths.iter().enumerate().take(500) {
+                    let (t, a) = lib.get(p).map(|t| (t.title.clone(), t.artist.clone())).unwrap_or_default();
+                    let id = format!("parca:{parent}\u{1f}{i}");
+                    let it = media_item(env, &id, &t, &a, 2)?;
+                    env.call_method(&list, jni_str!("add"), jni_sig!("(Ljava/lang/Object;)Z"), &[(&it).into()])?;
+                    env.delete_local_ref(it);
+                }
+            }
+        }
+        env.call_method(&res, jni_str!("sendResult"), jni_sig!("(Ljava/lang/Object;)V"), &[(&list).into()])?;
+        std::mem::forget(res);
+        Ok(())
+    });
 }
 
 /// Medya oturumunu kur (ana iş parçacığında, servis başladığında)

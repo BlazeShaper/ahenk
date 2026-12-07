@@ -7,6 +7,7 @@
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+    <uses-permission android:name="android.permission.MANAGE_EXTERNAL_STORAGE" />
     <application android:label="Ahenk" android:icon="@drawable/icon" android:hasCode="true" android:extractNativeLibs="true" android:theme="@style/AhenkTema">
         <activity android:name="android.app.NativeActivity" android:exported="true" android:launchMode="singleTask" android:screenOrientation="portrait" android:configChanges="orientation|screenSize|screenLayout|keyboardHidden|keyboard|uiMode|density|smallestScreenSize" android:windowSoftInputMode="adjustResize">
             <meta-data android:name="android.app.lib_name" android:value="ahenk" />
@@ -16,5 +17,11 @@
             </intent-filter>
         </activity>
         <service android:name="com.ugur.ahenk.CalmaServisi" android:exported="false" android:foregroundServiceType="mediaPlayback" />
+        <service android:name="com.ugur.ahenk.AutoServisi" android:exported="true">
+            <intent-filter>
+                <action android:name="android.media.browse.MediaBrowserService" />
+            </intent-filter>
+        </service>
+        <meta-data android:name="com.google.android.gms.car.application" android:resource="@xml/automotive_app_desc" />
     </application>
 </manifest>

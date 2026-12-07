@@ -76,6 +76,8 @@ def typed_value(name, raw):
         return T_DEC, ENUMS[name][raw] & 0xFFFFFFFF
     if raw == "@drawable/icon":
         return T_REF, ICON_RES_ID
+    if raw == "@xml/automotive_app_desc":
+        return T_REF, XML_ID
     if raw == "@style/AhenkTema":
         return T_REF, STYLE_ID
     if raw.startswith("@android:style/"):
@@ -172,23 +174,27 @@ def _type_chunks(type_id, entries):
     return spec + typ
 
 
+XML_ID = 0x7F030000  # @xml/automotive_app_desc
+
+
 def build_arsc():
-    gpool = string_pool([f"res/drawable/{d}.png" for d in DRAWABLES])
-    type_strings = string_pool(["drawable", "style"])
-    keys = DRAWABLES + ["AhenkTema"]
+    gpool = string_pool([f"res/drawable/{d}.png" for d in DRAWABLES] + ["res/xml/automotive_app_desc.xml"])
+    type_strings = string_pool(["drawable", "style", "xml"])
+    keys = DRAWABLES + ["AhenkTema", "automotive_app_desc"]
     key_strings = string_pool(keys)
     draw_entries = [struct.pack("<HHI", 8, 0, i) + struct.pack("<HBBI", 8, 0, T_STR, i) for i in range(len(DRAWABLES))]
     style = struct.pack("<HHIII", 16, 0x0001, len(DRAWABLES), THEME_PARENT, len(THEME_ITEMS))
     for attr, t, d in THEME_ITEMS:
         style += struct.pack("<I", attr) + struct.pack("<HBBI", 8, 0, t, d)
-    chunks = _type_chunks(1, draw_entries) + _type_chunks(2, [style])
+    xml_entry = struct.pack("<HHI", 8, 0, len(DRAWABLES) + 1) + struct.pack("<HBBI", 8, 0, T_STR, len(DRAWABLES))
+    chunks = _type_chunks(1, draw_entries) + _type_chunks(2, [style]) + _type_chunks(3, [xml_entry])
     name = "com.ugur.ahenk".encode("utf-16-le").ljust(256, b"\0")
     pkg_hdr = 288
     type_off = pkg_hdr
     key_off = type_off + len(type_strings)
     pkg_body = type_strings + key_strings + chunks
     pkg = struct.pack("<HHII", 0x0200, pkg_hdr, pkg_hdr + len(pkg_body), PKG_ID) + name + \
-        struct.pack("<IIIII", type_off, 2, key_off, len(keys), 0) + pkg_body
+        struct.pack("<IIIII", type_off, 3, key_off, len(keys), 0) + pkg_body
     body = gpool + pkg
     return struct.pack("<HHII", 0x0002, 12, 12 + len(body), 1) + body
 
@@ -210,6 +216,12 @@ FOCUS_IF = "Landroid/media/AudioManager$OnAudioFocusChangeListener;"
 SVC = "Landroid/app/Service;"
 MSCB = "Landroid/media/session/MediaSession$Callback;"
 INTENT = "Landroid/content/Intent;"
+AUTO = "Lcom/ugur/ahenk/AutoServisi;"
+MBS = "Landroid/service/media/MediaBrowserService;"
+ROOT = "Landroid/service/media/MediaBrowserService$BrowserRoot;"
+RESULT = "Landroid/service/media/MediaBrowserService$Result;"
+STR = "Ljava/lang/String;"
+BUNDLE = "Landroid/os/Bundle;"
 
 
 def _shorty(t):
@@ -245,6 +257,24 @@ CLASSES = [
         ("onStop", "V", [], 0x1, _kontrol(5)),
         # onSeekTo(J): const/4 v0,#6 ; invoke-static {v0,v2,v3} ; return-void
         ("onSeekTo", "V", ["J"], 0x1, (4, 3, 3, [0x6012, 0x3071, ("M", CALLBACK, "nativeKontrol", "V", ["I", "J"]), 0x0320, 0x000e])),
+        ("nativeMedya", "V", ["I", STR], 0x109, None),
+        # onPlayFromMediaId(String, Bundle): const/4 v0,#7 ; invoke-static {v0, v2} nativeMedya(I,String) ; return-void
+        ("onPlayFromMediaId", "V", [STR, BUNDLE], 0x1, (4, 3, 2, [0x7012, 0x2071, ("M", CALLBACK, "nativeMedya", "V", ["I", STR]), 0x0020, 0x000e])),
+        # onPlayFromSearch(String, Bundle): kod 6
+        ("onPlayFromSearch", "V", [STR, BUNDLE], 0x1, (4, 3, 2, [0x6012, 0x2071, ("M", CALLBACK, "nativeMedya", "V", ["I", STR]), 0x0020, 0x000e])),
+    ]),
+    (AUTO, MBS, [], [
+        ("<init>", "V", [], 0x10001, (1, 1, 1, [0x1070, ("M", MBS, "<init>", "V", []), 0x0000, 0x000e])),
+        ("nativeAutoOlustur", "V", [MBS], 0x109, None),
+        ("nativeAutoKok", ROOT, [], 0x109, None),
+        ("nativeAutoCocuklar", "V", [STR, RESULT], 0x109, None),
+        # onCreate: super.onCreate(); nativeAutoOlustur(this)
+        ("onCreate", "V", [], 0x1, (1, 1, 1, [0x106f, ("M", MBS, "onCreate", "V", []), 0x0000,
+                                              0x1071, ("M", AUTO, "nativeAutoOlustur", "V", [MBS]), 0x0000, 0x000e])),
+        # onGetRoot(String,int,Bundle): return nativeAutoKok()
+        ("onGetRoot", ROOT, [STR, "I", BUNDLE], 0x1, (5, 4, 0, [0x0071, ("M", AUTO, "nativeAutoKok", ROOT, []), 0x0000, 0x000c, 0x0011])),
+        # onLoadChildren(String, Result): nativeAutoCocuklar(p1, p2)
+        ("onLoadChildren", "V", [STR, RESULT], 0x1, (3, 3, 2, [0x2071, ("M", AUTO, "nativeAutoCocuklar", "V", [STR, RESULT]), 0x0021, 0x000e])),
     ]),
 ]
 
@@ -478,6 +508,7 @@ def main():
         ("AndroidManifest.xml", build_axml(os.path.join(HERE, "AndroidManifest.xml")), True, 0),
         ("resources.arsc", build_arsc(), False, 4),
         ("classes.dex", build_dex(), True, 0),
+        ("res/xml/automotive_app_desc.xml", build_axml(os.path.join(HERE, "automotive_app_desc.xml")), True, 0),
         ("res/drawable/icon.png", open(icon, "rb").read(), False, 4),
         ("res/drawable/ic_bildirim.png", open(os.path.join(HERE, "ic_bildirim.png"), "rb").read(), False, 4),
         ("lib/arm64-v8a/libahenk.so", open(so, "rb").read(), True, 0),

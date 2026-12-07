@@ -29,6 +29,10 @@
 - **Düzenlenebilir kuyruk:** sıradakine dokununca atla, ✕ ile çıkar; uzun basma menüsünden "Sıradaki olarak çal" / "Kuyruğa ekle"
 - **Kilit ekranı ve Bluetooth/kulaklık düğmeleri:** MediaSession (meta veri, kapak, ilerleme çubuğu, oynat/duraklat/ileri/geri/ara)
 - **Ses odağı:** telefon çağrısında duraklar, bitince devam eder; başka uygulama müzik çalınca durur; navigasyon anonsunda sesi kısar
+- **Çalma listeleri:** oluştur, şarkı ekle/çıkar, sil; kuyruğu tek dokunuşla liste olarak kaydet
+- **Etiket düzenleme:** başlık / sanatçı / albüm dosyaya yazılır (lofty; MP3, FLAC, M4A, OGG…). İlk kullanımda "Tüm dosyalara erişim" izni istenir.
+- **Android Auto:** kategoriler (Akış, Son eklenenler, Favoriler, En çok çalınanlar, Tüm şarkılar, çalma listeleri) ve sesli arama ("Ahenk'te … çal")
+- **Temalar:** Koyu, AMOLED siyah, Açık + 6 vurgu rengi
 - Dairesel canlı spektrum görselleştirici
 - Arka planda çalma: ön plan servisi + medya bildirimi (önceki / oynat-duraklat / sonraki / kapat)
 - Kulaklık çıkınca otomatik duraklatma, favoriler, çalma istatistikleri, klasöre göre sıralama, kaldığın yerden devam
@@ -52,6 +56,8 @@
 
 ## Kullanım ipuçları
 
+- **Android Auto:** Play Store dışından kurulan uygulamalar Auto'da varsayılan olarak gizlidir. Telefonda Android Auto ayarları → "Sürüm"e 10 kez dokun → geliştirici ayarlarında **"Bilinmeyen kaynaklar"**ı aç.
+
 - Şarkıya **uzun bas** → menü: sıradaki olarak çal, kuyruğa ekle, favori, bu şarkıdan Akış, Hızlı Tur.
 - Çalıyor ekranında sağ üstteki **♡** favoriye ekler; sağ alttaki döngü düğmesi tekrar modunu değiştirir.
 - **Geri tuşu** uygulamayı kapatmaz, arka plana alır; müzik sürer. Bildirimdeki **Kapat** ile tamamen durdurursun.
@@ -64,7 +70,7 @@ Bu proje, Google'ın SDK/NDK indirmelerine erişim olmayan bir ortamda geliştir
 - **Rust std**, `-Zbuild-std` ile kaynaktan `aarch64-linux-android` için derlenir.
 - **NDK yerine** `ndk/linker.sh` + `ndk/gen_stubs.py`: bionic'in sembol haritalarından (`ndk/maps`) taslak `libc/libm/libdl/liblog/libandroid/libaaudio` üretilir ve `clang` + `lld` ile bağlanır (API düzeyi kontrolüyle).
 - **aapt2/d8/apksigner yerine** `android/build_apk.py`: ikili `AndroidManifest.xml`, `resources.arsc` (ikonlar + koyu tema), hizalı ZIP ve **APK Signature Scheme v2** imzası.
-- **Java/Kotlin yerine** `classes.dex` doğrudan Dalvik bayt koduyla üretilir: `CalmaServisi` (ön plan servisi + ses odağı dinleyicisi) ve `MedyaGeriCagri` (MediaSession geri çağrıları). Her yöntem tek iş yapar: Rust tarafındaki `extern "system"` fonksiyonunu çağırır.
+- **Java/Kotlin yerine** `classes.dex` doğrudan Dalvik bayt koduyla üretilir: `CalmaServisi` (ön plan servisi + ses odağı dinleyicisi), `MedyaGeriCagri` (MediaSession geri çağrıları) ve `AutoServisi` (Android Auto için MediaBrowserService). Her yöntem tek iş yapar: Rust tarafındaki `extern "system"` fonksiyonunu çağırır.
 
 Gerekenler: Rust (stable + `rust-src`), `clang-18`/`lld`, Python 3 + `cryptography`.
 

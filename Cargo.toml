@@ -20,6 +20,7 @@ ndk-context = "0.1"
 rustfft = "6"
 rtrb = "0.4.1"
 image = { version = "0.25.10", default-features = false, features = ["jpeg", "png"] }
+lofty = "0.26.0"
 
 [profile.release]
 opt-level = 3

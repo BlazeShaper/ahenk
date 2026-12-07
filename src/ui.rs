@@ -14,15 +14,80 @@ use rustfft::{Fft, FftPlanner};
 use crate::core::{now_secs, Core, Mode, Tekrar, EQ_PRESETS};
 use crate::platform;
 
-const BG: Color32 = Color32::from_rgb(0x0f, 0x0c, 0x17);
-const CARD: Color32 = Color32::from_rgb(0x1b, 0x16, 0x27);
-const CARD2: Color32 = Color32::from_rgb(0x27, 0x20, 0x38);
-const ACCENT: Color32 = Color32::from_rgb(0xff, 0x8a, 0x5c);
+
+/// Tema renkleri (Ayarlar'dan değişir)
+#[derive(Clone, Copy)]
+pub struct Tema {
+    pub bg: Color32,
+    pub card: Color32,
+    pub card2: Color32,
+    pub accent: Color32,
+    pub text: Color32,
+    pub dim: Color32,
+    pub light: bool,
+}
+
+pub const VURGULAR: [(&str, Color32); 6] = [
+    ("Mercan", Color32::from_rgb(0xff, 0x8a, 0x5c)),
+    ("Mavi", Color32::from_rgb(0x4f, 0x9d, 0xff)),
+    ("Yeşil", Color32::from_rgb(0x3c, 0xcf, 0x8e)),
+    ("Mor", Color32::from_rgb(0xa8, 0x6a, 0xf0)),
+    ("Pembe", Color32::from_rgb(0xf0, 0x60, 0x8a)),
+    ("Kehribar", Color32::from_rgb(0xf0, 0xa8, 0x30)),
+];
+
+pub const TEMALAR: [&str; 3] = ["Koyu", "AMOLED siyah", "Açık"];
+
+static TEMA: std::sync::RwLock<Tema> = std::sync::RwLock::new(Tema {
+    bg: Color32::from_rgb(0x0f, 0x0c, 0x17),
+    card: Color32::from_rgb(0x1b, 0x16, 0x27),
+    card2: Color32::from_rgb(0x27, 0x20, 0x38),
+    accent: Color32::from_rgb(0xff, 0x8a, 0x5c),
+    text: Color32::from_rgb(0xef, 0xe9, 0xf7),
+    dim: Color32::from_rgb(0x9a, 0x90, 0xad),
+    light: false,
+});
+
+fn tm() -> Tema {
+    *TEMA.read().unwrap()
+}
+
+fn make_tema(tema: u8, vurgu: u8) -> Tema {
+    let accent = VURGULAR[(vurgu as usize).min(VURGULAR.len() - 1)].1;
+    match tema {
+        1 => Tema {
+            bg: Color32::BLACK,
+            card: Color32::from_rgb(0x0e, 0x0b, 0x14),
+            card2: Color32::from_rgb(0x1c, 0x17, 0x27),
+            accent,
+            text: Color32::from_rgb(0xef, 0xe9, 0xf7),
+            dim: Color32::from_rgb(0x94, 0x8a, 0xa6),
+            light: false,
+        },
+        2 => Tema {
+            bg: Color32::from_rgb(0xf6, 0xf3, 0xf8),
+            card: Color32::WHITE,
+            card2: Color32::from_rgb(0xea, 0xe4, 0xf0),
+            accent: lerp_color(accent, Color32::BLACK, 0.12),
+            text: Color32::from_rgb(0x1d, 0x17, 0x24),
+            dim: Color32::from_rgb(0x6d, 0x64, 0x79),
+            light: true,
+        },
+        _ => Tema {
+            bg: Color32::from_rgb(0x0f, 0x0c, 0x17),
+            card: Color32::from_rgb(0x1b, 0x16, 0x27),
+            card2: Color32::from_rgb(0x27, 0x20, 0x38),
+            accent,
+            text: Color32::from_rgb(0xef, 0xe9, 0xf7),
+            dim: Color32::from_rgb(0x9a, 0x90, 0xad),
+            light: false,
+        },
+    }
+}
+
 const AMBER: Color32 = Color32::from_rgb(0xff, 0xc4, 0x5c);
 const PINK: Color32 = Color32::from_rgb(0xf0, 0x60, 0x8a);
 const PURPLE: Color32 = Color32::from_rgb(0xa8, 0x6a, 0xf0);
-const TEXT: Color32 = Color32::from_rgb(0xef, 0xe9, 0xf7);
-const DIM: Color32 = Color32::from_rgb(0x9a, 0x90, 0xad);
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Tab {
@@ -82,6 +147,28 @@ pub struct App {
     cover_tex: Option<(String, Option<egui::TextureHandle>)>,
     /// uzun basılan şarkı için eylem menüsü
     sheet: Option<String>,
+    sheet_mode: SheetMode,
+    input: String,
+    input2: String,
+    input3: String,
+    lib_view: LibView,
+    tema_key: (u8, u8),
+}
+
+#[derive(Clone, PartialEq)]
+enum SheetMode {
+    Ana,
+    ListeyeEkle,
+    YeniListe,
+    Etiket,
+    KuyruguKaydet,
+}
+
+#[derive(Clone, PartialEq)]
+enum LibView {
+    Sarkilar,
+    Listeler,
+    Liste(String),
 }
 
 fn setup_style(ctx: &egui::Context) {
@@ -126,6 +213,10 @@ fn setup_style(ctx: &egui::Context) {
         }
     }
     ctx.set_fonts(fonts);
+    apply_style(ctx);
+}
+
+fn apply_style(ctx: &egui::Context) {
 
     ctx.global_style_mut(|s| {
         use egui::TextStyle::*;
@@ -138,22 +229,22 @@ fn setup_style(ctx: &egui::Context) {
         s.spacing.interact_size.y = 40.0;
         s.spacing.slider_width = 220.0;
         let v = &mut s.visuals;
-        *v = egui::Visuals::dark();
-        v.panel_fill = BG;
-        v.window_fill = CARD;
-        v.extreme_bg_color = CARD2;
-        v.override_text_color = Some(TEXT);
-        v.selection.bg_fill = ACCENT.linear_multiply(0.5);
-        v.selection.stroke = Stroke::new(1.0, ACCENT);
-        v.widgets.inactive.weak_bg_fill = CARD2;
-        v.widgets.inactive.bg_fill = CARD2;
+        *v = if tm().light { egui::Visuals::light() } else { egui::Visuals::dark() };
+        v.panel_fill = tm().bg;
+        v.window_fill = tm().card;
+        v.extreme_bg_color = tm().card2;
+        v.override_text_color = Some(tm().text);
+        v.selection.bg_fill = tm().accent.linear_multiply(0.5);
+        v.selection.stroke = Stroke::new(1.0, tm().accent);
+        v.widgets.inactive.weak_bg_fill = tm().card2;
+        v.widgets.inactive.bg_fill = tm().card2;
         v.widgets.inactive.corner_radius = CornerRadius::same(20);
-        v.widgets.hovered.weak_bg_fill = CARD2;
+        v.widgets.hovered.weak_bg_fill = tm().card2;
         v.widgets.hovered.corner_radius = CornerRadius::same(20);
-        v.widgets.active.weak_bg_fill = ACCENT.linear_multiply(0.6);
+        v.widgets.active.weak_bg_fill = tm().accent.linear_multiply(0.6);
         v.widgets.active.corner_radius = CornerRadius::same(20);
         v.widgets.inactive.bg_stroke = Stroke::NONE;
-        v.widgets.hovered.bg_stroke = Stroke::new(1.0, ACCENT.linear_multiply(0.5));
+        v.widgets.hovered.bg_stroke = Stroke::new(1.0, tm().accent.linear_multiply(0.5));
         v.widgets.noninteractive.bg_stroke = Stroke::NONE;
         v.slider_trailing_fill = true;
     });
@@ -161,6 +252,11 @@ fn setup_style(ctx: &egui::Context) {
 
 impl App {
     pub fn new(cc: &eframe::CreationContext<'_>, core: Arc<Core>) -> App {
+        let tema_key = {
+            let c = core.ctrl.lock().unwrap();
+            (c.tema, c.vurgu)
+        };
+        *TEMA.write().unwrap() = make_tema(tema_key.0, tema_key.1);
         setup_style(&cc.egui_ctx);
         let perm_ok = platform::has_audio_permission();
         if perm_ok {
@@ -190,6 +286,12 @@ impl App {
             insets_check: Instant::now() - std::time::Duration::from_secs(10),
             cover_tex: None,
             sheet: None,
+            sheet_mode: SheetMode::Ana,
+            input: String::new(),
+            input2: String::new(),
+            input3: String::new(),
+            lib_view: LibView::Sarkilar,
+            tema_key,
         }
     }
 
@@ -309,7 +411,7 @@ fn tempo_color(t: f32) -> Color32 {
     if t < 0.5 {
         lerp_color(PURPLE, PINK, t * 2.0)
     } else {
-        lerp_color(ACCENT, AMBER, (t - 0.5) * 2.0)
+        lerp_color(tm().accent, AMBER, (t - 0.5) * 2.0)
     }
 }
 
@@ -356,20 +458,20 @@ fn paint_skip(p: &egui::Painter, c: Pos2, r: f32, col: Color32, forward: bool) {
 fn icon_button(ui: &mut Ui, size: f32, draw: impl FnOnce(&egui::Painter, Pos2, f32)) -> egui::Response {
     let (rect, resp) = ui.allocate_exact_size(vec2(size, size), Sense::click());
     if resp.is_pointer_button_down_on() {
-        ui.painter().circle_filled(rect.center(), size * 0.5, CARD2);
+        ui.painter().circle_filled(rect.center(), size * 0.5, tm().card2);
     }
     draw(ui.painter(), rect.center(), size * 0.4);
     resp
 }
 
 fn chip(ui: &mut Ui, text: &str, on: bool) -> egui::Response {
-    let fill = if on { ACCENT } else { CARD2 };
-    let col = if on { BG } else { TEXT };
+    let fill = if on { tm().accent } else { tm().card2 };
+    let col = if on { tm().bg } else { tm().text };
     ui.add(egui::Button::new(RichText::new(text).color(col).size(15.0)).fill(fill).corner_radius(18).min_size(vec2(0.0, 36.0)))
 }
 
 fn card<R>(ui: &mut Ui, add: impl FnOnce(&mut Ui) -> R) -> R {
-    Frame::new().fill(CARD).corner_radius(18).inner_margin(Margin::same(14)).show(ui, |ui| {
+    Frame::new().fill(tm().card).corner_radius(18).inner_margin(Margin::same(14)).show(ui, |ui| {
         ui.set_width(ui.available_width());
         add(ui)
     })
@@ -380,7 +482,7 @@ fn card<R>(ui: &mut Ui, add: impl FnOnce(&mut Ui) -> R) -> R {
 
 impl eframe::App for App {
     fn clear_color(&self, _v: &egui::Visuals) -> [f32; 4] {
-        [BG.r() as f32 / 255.0, BG.g() as f32 / 255.0, BG.b() as f32 / 255.0, 1.0]
+        [tm().bg.r() as f32 / 255.0, tm().bg.g() as f32 / 255.0, tm().bg.b() as f32 / 255.0, 1.0]
     }
 
     fn ui(&mut self, ui: &mut Ui, _frame: &mut eframe::Frame) {
@@ -404,8 +506,20 @@ impl eframe::App for App {
                 }
             }
         }
+        // tema değişti mi?
+        let key = {
+            let c = self.core.ctrl.lock().unwrap();
+            (c.tema, c.vurgu)
+        };
+        if key != self.tema_key {
+            self.tema_key = key;
+            *TEMA.write().unwrap() = make_tema(key.0, key.1);
+            apply_style(&ctx);
+        }
         let (inset_top, inset_bottom) = self.insets;
-        egui::Panel::top("ust_bosluk").exact_size(inset_top).frame(Frame::new().fill(BG)).show_separator_line(false).show(ui, |_| {});
+        // açık temada durum çubuğu simgeleri beyaz kalır: üst şeridi koyu vurgu rengiyle boya
+        let strip = if tm().light { lerp_color(tm().accent, Color32::BLACK, 0.35) } else { tm().bg };
+        egui::Panel::top("ust_bosluk").exact_size(inset_top).frame(Frame::new().fill(strip)).show_separator_line(false).show(ui, |_| {});
 
         // izin
         if !self.perm_ok && self.perm_check.elapsed().as_millis() > 1000 {
@@ -435,19 +549,19 @@ impl eframe::App for App {
 
         egui::Panel::bottom("gezinti")
             .exact_size(68.0 + inset_bottom)
-            .frame(Frame::new().fill(CARD).inner_margin(Margin { left: 8, right: 8, top: 6, bottom: 6 + inset_bottom as i8 }))
+            .frame(Frame::new().fill(tm().card).inner_margin(Margin { left: 8, right: 8, top: 6, bottom: 6 + inset_bottom as i8 }))
             .show_separator_line(false)
             .show(ui, |ui| self.nav(ui));
 
         if self.tab != Tab::Caliyor {
             egui::Panel::bottom("mini")
                 .exact_size(76.0)
-                .frame(Frame::new().fill(BG).inner_margin(Margin { left: 10, right: 10, top: 4, bottom: 6 }))
+                .frame(Frame::new().fill(tm().bg).inner_margin(Margin { left: 10, right: 10, top: 4, bottom: 6 }))
                 .show_separator_line(false)
                 .show(ui, |ui| self.mini_player(ui));
         }
 
-        egui::CentralPanel::default().frame(Frame::new().fill(BG).inner_margin(Margin { left: 14, right: 14, top: 10, bottom: 0 })).show(ui, |ui| {
+        egui::CentralPanel::default().frame(Frame::new().fill(tm().bg).inner_margin(Margin { left: 14, right: 14, top: 10, bottom: 0 })).show(ui, |ui| {
             if !self.perm_ok {
                 self.permission_screen(ui);
                 return;
@@ -472,10 +586,10 @@ impl App {
             for (tab, name) in [(Tab::Kitaplik, "Kitaplık"), (Tab::Harita, "Ses Haritası"), (Tab::Caliyor, "Çalıyor")] {
                 let (rect, resp) = ui.allocate_exact_size(vec2(w, 56.0), Sense::click());
                 let on = self.tab == tab;
-                let col = if on { ACCENT } else { DIM };
+                let col = if on { tm().accent } else { tm().dim };
                 let p = ui.painter();
                 if on {
-                    p.rect_filled(Rect::from_center_size(rect.center() - vec2(0.0, 9.0), vec2(58.0, 30.0)), CornerRadius::same(15), ACCENT.linear_multiply(0.18));
+                    p.rect_filled(Rect::from_center_size(rect.center() - vec2(0.0, 9.0), vec2(58.0, 30.0)), CornerRadius::same(15), tm().accent.linear_multiply(0.18));
                 }
                 let c = rect.center() - vec2(0.0, 9.0);
                 match tab {
@@ -522,14 +636,14 @@ impl App {
         let frac = if st.dur() > 0.0 { (st.pos() / st.dur()).clamp(0.0, 1.0) as f32 } else { 0.0 };
         let full = ui.available_rect_before_wrap();
         let p = ui.painter().clone();
-        p.rect_filled(full, CornerRadius::same(18), CARD2);
+        p.rect_filled(full, CornerRadius::same(18), tm().card2);
         // ilerleme
         let bar = Rect::from_min_size(pos2(full.left() + 16.0, full.bottom() - 4.0), vec2((full.width() - 32.0) * frac, 2.5));
-        p.rect_filled(bar, CornerRadius::same(1), ACCENT);
+        p.rect_filled(bar, CornerRadius::same(1), tm().accent);
         let resp = ui.interact(full, ui.scope_id().with("mini"), Sense::click());
         // küçük canlı spektrum
         let sq = Rect::from_min_size(full.left_top() + vec2(10.0, 10.0), vec2(48.0, 48.0));
-        p.rect_filled(sq, CornerRadius::same(12), BG);
+        p.rect_filled(sq, CornerRadius::same(12), tm().bg);
         let ctx = ui.ctx().clone();
         if let Some(tex) = self.cover(&ctx) {
             egui::Image::new(&tex).corner_radius(12).paint_at(ui, sq);
@@ -542,22 +656,22 @@ impl App {
         }
         }
         let tw = full.width() - 48.0 - 130.0;
-        let g1 = text_one_line(ui, &title, 16.0, TEXT, tw, true);
-        let g2 = text_one_line(ui, if artist.is_empty() { "Bilinmeyen sanatçı" } else { &artist }, 13.5, DIM, tw, false);
-        p.galley(pos2(sq.right() + 12.0, full.top() + 14.0), g1, TEXT);
-        p.galley(pos2(sq.right() + 12.0, full.top() + 38.0), g2, DIM);
+        let g1 = text_one_line(ui, &title, 16.0, tm().text, tw, true);
+        let g2 = text_one_line(ui, if artist.is_empty() { "Bilinmeyen sanatçı" } else { &artist }, 13.5, tm().dim, tw, false);
+        p.galley(pos2(sq.right() + 12.0, full.top() + 14.0), g1, tm().text);
+        p.galley(pos2(sq.right() + 12.0, full.top() + 38.0), g2, tm().dim);
         // butonlar
         let pc = pos2(full.right() - 92.0, full.center().y - 1.0);
         let nc = pos2(full.right() - 36.0, full.center().y - 1.0);
         let pr = ui.interact(Rect::from_center_size(pc, vec2(52.0, 52.0)), ui.scope_id().with("mini_play"), Sense::click());
         let nr = ui.interact(Rect::from_center_size(nc, vec2(52.0, 52.0)), ui.scope_id().with("mini_next"), Sense::click());
-        p.circle_filled(pc, 22.0, ACCENT);
+        p.circle_filled(pc, 22.0, tm().accent);
         if playing {
-            paint_pause(&p, pc, 15.0, BG);
+            paint_pause(&p, pc, 15.0, tm().bg);
         } else {
-            paint_play(&p, pc + vec2(1.5, 0.0), 15.0, BG);
+            paint_play(&p, pc + vec2(1.5, 0.0), 15.0, tm().bg);
         }
-        paint_skip(&p, nc, 15.0, TEXT, true);
+        paint_skip(&p, nc, 15.0, tm().text, true);
         if pr.clicked() {
             self.core.toggle();
         } else if nr.clicked() {
@@ -572,7 +686,7 @@ impl App {
         ui.vertical_centered(|ui| {
             ui.heading("Müziğine erişmem gerek");
             ui.add_space(10.0);
-            ui.label(RichText::new("Ahenk telefonundaki ses dosyalarını bulup analiz etmek için \"Müzik ve ses\" iznine ihtiyaç duyuyor. Dosyaların cihazdan hiçbir yere gönderilmez.").color(DIM));
+            ui.label(RichText::new("Ahenk telefonundaki ses dosyalarını bulup analiz etmek için \"Müzik ve ses\" iznine ihtiyaç duyuyor. Dosyaların cihazdan hiçbir yere gönderilmez.").color(tm().dim));
             ui.add_space(20.0);
             if chip(ui, "  İzin ver  ", true).clicked() {
                 platform::request_permissions();
@@ -588,6 +702,13 @@ impl App {
         let (ad, atot) = *self.core.analysis.lock().unwrap();
         ui.horizontal(|ui| {
             ui.heading("Kitaplık");
+            ui.add_space(6.0);
+            if chip(ui, "Şarkılar", self.lib_view == LibView::Sarkilar).clicked() {
+                self.lib_view = LibView::Sarkilar;
+            }
+            if chip(ui, "Listeler", self.lib_view != LibView::Sarkilar).clicked() {
+                self.lib_view = LibView::Listeler;
+            }
             ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
                 let s = if scanning {
                     if stot > 0 { format!("Taranıyor {sd}/{stot}") } else { "Taranıyor…".into() }
@@ -596,16 +717,20 @@ impl App {
                 } else {
                     format!("{} şarkı", self.view.len())
                 };
-                ui.label(RichText::new(s).color(DIM).size(13.0));
+                ui.label(RichText::new(s).color(tm().dim).size(13.0));
             });
         });
         ui.add_space(2.0);
+        if self.lib_view != LibView::Sarkilar {
+            self.playlists_view(ui);
+            return;
+        }
         ui.add(
             egui::TextEdit::singleline(&mut self.search)
                 .hint_text("Ara: şarkı, sanatçı, albüm, klasör")
                 .desired_width(f32::INFINITY)
                 .margin(Margin::symmetric(14, 10))
-                .background_color(CARD2),
+                .background_color(tm().card2),
         );
         ui.add_space(2.0);
         egui::ScrollArea::horizontal().id_salt("siralama").scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden).show(ui, |ui| {
@@ -625,12 +750,12 @@ impl App {
             for (i, (a, sub)) in actions.iter().enumerate() {
                 let ui = &mut cols[i];
                 let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 58.0), Sense::click());
-                let col = [ACCENT, AMBER, PURPLE][i];
-                let fill = if resp.is_pointer_button_down_on() { CARD2 } else { CARD };
+                let col = [tm().accent, AMBER, PURPLE][i];
+                let fill = if resp.is_pointer_button_down_on() { tm().card2 } else { tm().card };
                 ui.painter().rect_filled(rect, CornerRadius::same(16), fill);
                 ui.painter().circle_filled(rect.left_top() + vec2(16.0, 20.0), 5.0, col);
-                ui.painter().text(rect.left_top() + vec2(27.0, 20.0), Align2::LEFT_CENTER, *a, FontId::new(15.5, FontFamily::Name("kalin".into())), TEXT);
-                ui.painter().text(rect.left_top() + vec2(12.0, 41.0), Align2::LEFT_CENTER, *sub, FontId::proportional(11.5), DIM);
+                ui.painter().text(rect.left_top() + vec2(27.0, 20.0), Align2::LEFT_CENTER, *a, FontId::new(15.5, FontFamily::Name("kalin".into())), tm().text);
+                ui.painter().text(rect.left_top() + vec2(12.0, 41.0), Align2::LEFT_CENTER, *sub, FontId::proportional(11.5), tm().dim);
                 if resp.clicked() && !self.view.is_empty() {
                     match i {
                         0 => {
@@ -665,7 +790,7 @@ impl App {
                 } else {
                     "Ses dosyası bulunamadı. Müzik dosyalarını telefonun Music veya Download klasörüne koy."
                 };
-                ui.label(RichText::new(msg).color(DIM));
+                ui.label(RichText::new(msg).color(tm().dim));
             });
             return;
         }
@@ -685,9 +810,9 @@ impl App {
                 let painter = ui.painter();
                 let is_cur = *p == cur;
                 if is_cur {
-                    painter.rect_filled(rect.shrink2(vec2(0.0, 3.0)), CornerRadius::same(14), CARD2);
+                    painter.rect_filled(rect.shrink2(vec2(0.0, 3.0)), CornerRadius::same(14), tm().card2);
                 } else if resp.is_pointer_button_down_on() {
-                    painter.rect_filled(rect.shrink2(vec2(0.0, 3.0)), CornerRadius::same(14), CARD);
+                    painter.rect_filled(rect.shrink2(vec2(0.0, 3.0)), CornerRadius::same(14), tm().card);
                 }
                 // enerji/tempo noktası
                 let dot = pos2(rect.left() + 14.0, rect.center().y);
@@ -696,27 +821,28 @@ impl App {
                         painter.circle_filled(dot, 4.0 + m[0] * 5.0, tempo_color(m[2]));
                     }
                     None => {
-                        painter.circle_stroke(dot, 5.0, Stroke::new(1.5, DIM.linear_multiply(0.5)));
+                        painter.circle_stroke(dot, 5.0, Stroke::new(1.5, tm().dim.linear_multiply(0.5)));
                     }
                 }
                 let s = stats.get(p);
                 let right_w = 64.0;
                 let tw = rect.width() - 34.0 - right_w;
-                let g1 = text_one_line(ui, &t.title, 16.0, if is_cur { ACCENT } else { TEXT }, tw, is_cur);
+                let g1 = text_one_line(ui, &t.title, 16.0, if is_cur { tm().accent } else { tm().text }, tw, is_cur);
                 let sub = if t.artist.is_empty() { t.folder().to_string() } else { t.artist.clone() };
-                let g2 = text_one_line(ui, &sub, 13.5, DIM, tw, false);
-                painter.galley(pos2(rect.left() + 32.0, rect.top() + 11.0), g1, TEXT);
-                painter.galley(pos2(rect.left() + 32.0, rect.top() + 34.0), g2, DIM);
-                painter.text(pos2(rect.right() - 8.0, rect.top() + 20.0), Align2::RIGHT_CENTER, fmt_time(t.dur as f64), FontId::proportional(13.0), DIM);
+                let g2 = text_one_line(ui, &sub, 13.5, tm().dim, tw, false);
+                painter.galley(pos2(rect.left() + 32.0, rect.top() + 11.0), g1, tm().text);
+                painter.galley(pos2(rect.left() + 32.0, rect.top() + 34.0), g2, tm().dim);
+                painter.text(pos2(rect.right() - 8.0, rect.top() + 20.0), Align2::RIGHT_CENTER, fmt_time(t.dur as f64), FontId::proportional(13.0), tm().dim);
                 if let Some(s) = s {
                     if s.fav {
                         painter.text(pos2(rect.right() - 8.0, rect.top() + 42.0), Align2::RIGHT_CENTER, "♥", FontId::proportional(15.0), PINK);
                     } else if s.plays > 0 {
-                        painter.text(pos2(rect.right() - 8.0, rect.top() + 42.0), Align2::RIGHT_CENTER, format!("{}×", s.plays), FontId::proportional(12.0), DIM.linear_multiply(0.7));
+                        painter.text(pos2(rect.right() - 8.0, rect.top() + 42.0), Align2::RIGHT_CENTER, format!("{}×", s.plays), FontId::proportional(12.0), tm().dim.linear_multiply(0.7));
                     }
                 }
                 if resp.long_touched() || resp.secondary_clicked() {
                     self.sheet = Some(p.clone());
+                    self.sheet_mode = SheetMode::Ana;
                 } else if resp.clicked() && !sheet_open {
                     clicked = Some(i);
                 }
@@ -736,21 +862,21 @@ impl App {
 
     fn sound_map(&mut self, ui: &mut Ui) {
         ui.heading("Ses Haritası");
-        ui.label(RichText::new("Her nokta bir şarkı: sağa gittikçe enerjik, yukarı gittikçe parlak. Renk tempoyu gösterir. Bir noktaya dokun, oradan Akış başlasın. Parmağınla bir rota çiz, rotadaki şarkılar sırayla çalsın.").color(DIM).size(13.5));
+        ui.label(RichText::new("Her nokta bir şarkı: sağa gittikçe enerjik, yukarı gittikçe parlak. Renk tempoyu gösterir. Bir noktaya dokun, oradan Akış başlasın. Parmağınla bir rota çiz, rotadaki şarkılar sırayla çalsın.").color(tm().dim).size(13.5));
         ui.add_space(6.0);
         let size = vec2(ui.available_width(), (ui.available_height() - 6.0).max(200.0));
         let (resp, painter) = ui.allocate_painter(size, Sense::click_and_drag());
         let rect = resp.rect;
-        painter.rect_filled(rect, CornerRadius::same(20), CARD);
+        painter.rect_filled(rect, CornerRadius::same(20), tm().card);
         let inner = rect.shrink(22.0);
         // ızgara
         for k in 1..4 {
             let x = inner.left() + inner.width() * k as f32 / 4.0;
             let y = inner.top() + inner.height() * k as f32 / 4.0;
-            painter.line_segment([pos2(x, inner.top()), pos2(x, inner.bottom())], Stroke::new(1.0, CARD2));
-            painter.line_segment([pos2(inner.left(), y), pos2(inner.right(), y)], Stroke::new(1.0, CARD2));
+            painter.line_segment([pos2(x, inner.top()), pos2(x, inner.bottom())], Stroke::new(1.0, tm().card2));
+            painter.line_segment([pos2(inner.left(), y), pos2(inner.right(), y)], Stroke::new(1.0, tm().card2));
         }
-        let lab = |p: Pos2, a: Align2, s: &str| painter.text(p, a, s, FontId::proportional(12.0), DIM.linear_multiply(0.8));
+        let lab = |p: Pos2, a: Align2, s: &str| painter.text(p, a, s, FontId::proportional(12.0), tm().dim.linear_multiply(0.8));
         lab(rect.left_top() + vec2(12.0, 10.0), Align2::LEFT_TOP, "sakin · parlak");
         lab(rect.right_top() + vec2(-12.0, 10.0), Align2::RIGHT_TOP, "enerjik · parlak");
         lab(rect.left_bottom() + vec2(12.0, -10.0), Align2::LEFT_BOTTOM, "sakin · koyu");
@@ -760,7 +886,7 @@ impl App {
         let lib = self.core.lib.read().unwrap();
         let (ad, atot) = *self.core.analysis.lock().unwrap();
         if lib.map.is_empty() {
-            painter.text(rect.center(), Align2::CENTER_CENTER, if atot > 0 { format!("Şarkılar dinleniyor… {ad}/{atot}") } else { "Analiz bekleniyor…".into() }, FontId::proportional(16.0), DIM);
+            painter.text(rect.center(), Align2::CENTER_CENTER, if atot > 0 { format!("Şarkılar dinleniyor… {ad}/{atot}") } else { "Analiz bekleniyor…".into() }, FontId::proportional(16.0), tm().dim);
             return;
         }
         let cur = self.core.status().path.lock().unwrap().clone();
@@ -772,7 +898,7 @@ impl App {
         let lo = pos.saturating_sub(6);
         let pts: Vec<Pos2> = queue[lo..(pos + 2).min(queue.len())].iter().filter_map(|q| lib.map.get(q).map(to_screen)).collect();
         for w in pts.windows(2) {
-            painter.line_segment([w[0], w[1]], Stroke::new(2.0, ACCENT.linear_multiply(0.35)));
+            painter.line_segment([w[0], w[1]], Stroke::new(2.0, tm().accent.linear_multiply(0.35)));
         }
         for (p, m) in lib.map.iter() {
             let c = tempo_color(m[2]);
@@ -783,10 +909,10 @@ impl App {
             let c = to_screen(m);
             painter.circle_stroke(c, 10.0 + 4.0 * (t * 3.0).sin().abs(), Stroke::new(2.0, AMBER));
             if let Some(tr) = lib.get(&cur) {
-                let g = text_one_line(ui, &tr.title, 13.0, TEXT, 180.0, true);
+                let g = text_one_line(ui, &tr.title, 13.0, tm().text, 180.0, true);
                 let pos = c + vec2(14.0, -18.0);
                 let pos = pos2(pos.x.min(inner.right() - g.size().x), pos.y.max(inner.top()));
-                painter.galley(pos, g, TEXT);
+                painter.galley(pos, g, tm().text);
             }
         }
         // kullanıcı rotası
@@ -897,7 +1023,7 @@ impl App {
             // parıltı
             for k in 0..6 {
                 let rr = r0 * (1.0 + 0.12 * k as f32) + bass * 10.0;
-                p.circle_filled(c, rr, ACCENT.linear_multiply(0.035 * (6 - k) as f32 * (0.4 + bass)));
+                p.circle_filled(c, rr, tm().accent.linear_multiply(0.035 * (6 - k) as f32 * (0.4 + bass)));
             }
             let nb = self.bands.len();
             let rot = t * 0.08;
@@ -921,29 +1047,29 @@ impl App {
                     paint_circle_image(p, tex.id(), c, rr, Color32::WHITE);
                     if !playing {
                         p.circle_filled(c, rr, Color32::from_black_alpha(110));
-                        paint_play(p, c + vec2(r0 * 0.06, 0.0), r0 * 0.34, TEXT);
+                        paint_play(p, c + vec2(r0 * 0.06, 0.0), r0 * 0.34, tm().text);
                     }
-                    p.circle_stroke(c, rr, Stroke::new(2.0, ACCENT.linear_multiply(0.5)));
+                    p.circle_stroke(c, rr, Stroke::new(2.0, tm().accent.linear_multiply(0.5)));
                 }
                 None => {
-                    p.circle_filled(c, r0, CARD);
-                    p.circle_stroke(c, r0, Stroke::new(1.5, CARD2));
+                    p.circle_filled(c, r0, tm().card);
+                    p.circle_stroke(c, r0, Stroke::new(1.5, tm().card2));
                     if playing {
-                        paint_pause(p, c, r0 * 0.42, TEXT);
+                        paint_pause(p, c, r0 * 0.42, tm().text);
                     } else {
-                        paint_play(p, c + vec2(r0 * 0.06, 0.0), r0 * 0.42, TEXT);
+                        paint_play(p, c + vec2(r0 * 0.06, 0.0), r0 * 0.42, tm().text);
                     }
                 }
             }
             if let Some(f) = &feat {
                 if f.bpm > 0.0 && cover.is_none() {
-                    p.text(c + vec2(0.0, r0 * 0.62), Align2::CENTER_CENTER, format!("{:.0} BPM", f.bpm), FontId::proportional(12.5), DIM);
+                    p.text(c + vec2(0.0, r0 * 0.62), Align2::CENTER_CENTER, format!("{:.0} BPM", f.bpm), FontId::proportional(12.5), tm().dim);
                 }
             }
             // favori kalbi (sağ üst)
             let hc = rect.right_top() + vec2(-26.0, 26.0);
             let hr = ui.interact(Rect::from_center_size(hc, vec2(52.0, 52.0)), ui.scope_id().with("kalp"), Sense::click());
-            ui.painter().text(hc, Align2::CENTER_CENTER, if is_fav { "♥" } else { "♡" }, FontId::proportional(28.0), if is_fav { PINK } else { DIM });
+            ui.painter().text(hc, Align2::CENTER_CENTER, if is_fav { "♥" } else { "♡" }, FontId::proportional(28.0), if is_fav { PINK } else { tm().dim });
             if hr.clicked() && !path.is_empty() {
                 let on = self.core.toggle_fav(&path);
                 self.core.ctrl.lock().unwrap().toast(if on { "Favorilere eklendi" } else { "Favorilerden çıkarıldı" });
@@ -958,7 +1084,7 @@ impl App {
 
             // ---- başlık
             ui.vertical_centered(|ui| {
-                ui.label(RichText::new(&title).size(22.0).family(FontFamily::Name("kalin".into())).color(TEXT));
+                ui.label(RichText::new(&title).size(22.0).family(FontFamily::Name("kalin".into())).color(tm().text));
                 let sub = match (artist.is_empty(), album.is_empty()) {
                     (false, false) => format!("{artist} · {album}"),
                     (false, true) => artist.clone(),
@@ -966,7 +1092,7 @@ impl App {
                     _ => String::new(),
                 };
                 if !sub.is_empty() {
-                    ui.label(RichText::new(sub).color(DIM).size(15.0));
+                    ui.label(RichText::new(sub).color(tm().dim).size(15.0));
                 }
             });
             ui.add_space(8.0);
@@ -977,9 +1103,9 @@ impl App {
             let (srect, sresp) = ui.allocate_exact_size(vec2(ui.available_width(), 34.0), Sense::click_and_drag());
             let p = ui.painter();
             let line = Rect::from_center_size(srect.center(), vec2(srect.width() - 16.0, 5.0));
-            p.rect_filled(line, CornerRadius::same(3), CARD2);
+            p.rect_filled(line, CornerRadius::same(3), tm().card2);
             let frac = (pos / dur).clamp(0.0, 1.0) as f32;
-            p.rect_filled(Rect::from_min_size(line.min, vec2(line.width() * frac, line.height())), CornerRadius::same(3), ACCENT);
+            p.rect_filled(Rect::from_min_size(line.min, vec2(line.width() * frac, line.height())), CornerRadius::same(3), tm().accent);
             if let Some(f) = &feat {
                 if f.peak > 0.0 && (f.peak as f64) < dur {
                     let x0 = line.left() + line.width() * (f.peak as f64 / dur) as f32;
@@ -987,7 +1113,7 @@ impl App {
                     p.rect_filled(Rect::from_min_max(pos2(x0, line.top() - 5.0), pos2(x1, line.top() - 2.5)), CornerRadius::same(1), AMBER);
                 }
             }
-            p.circle_filled(pos2(line.left() + line.width() * frac, line.center().y), if self.seek_drag.is_some() { 11.0 } else { 8.0 }, TEXT);
+            p.circle_filled(pos2(line.left() + line.width() * frac, line.center().y), if self.seek_drag.is_some() { 11.0 } else { 8.0 }, tm().text);
             if sresp.dragged() || sresp.is_pointer_button_down_on() {
                 if let Some(pp) = sresp.interact_pointer_pos() {
                     self.seek_drag = Some(((pp.x - line.left()) / line.width()).clamp(0.0, 1.0));
@@ -999,9 +1125,9 @@ impl App {
                 }
             }
             ui.horizontal(|ui| {
-                ui.label(RichText::new(fmt_time(pos)).color(DIM).size(13.0));
+                ui.label(RichText::new(fmt_time(pos)).color(tm().dim).size(13.0));
                 ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
-                    ui.label(RichText::new(fmt_time(st.dur())).color(DIM).size(13.0));
+                    ui.label(RichText::new(fmt_time(st.dur())).color(tm().dim).size(13.0));
                 });
             });
 
@@ -1020,9 +1146,9 @@ impl App {
             let p = ui.painter();
             // mod simgesi + adı
             let mcol = match mode {
-                Mode::Sirali => DIM,
+                Mode::Sirali => tm().dim,
                 Mode::Karisik => PURPLE,
-                Mode::Akis => ACCENT,
+                Mode::Akis => tm().accent,
             };
             match mode {
                 Mode::Sirali => {
@@ -1041,23 +1167,23 @@ impl App {
                 }
             }
             p.text(pos2(xs[0], cy + 14.0), Align2::CENTER_CENTER, mode.name(), FontId::proportional(12.0), mcol);
-            paint_skip(p, pos2(xs[1], cy), 20.0, TEXT, false);
-            p.circle_filled(pos2(xs[2], cy), 34.0, ACCENT);
+            paint_skip(p, pos2(xs[1], cy), 20.0, tm().text, false);
+            p.circle_filled(pos2(xs[2], cy), 34.0, tm().accent);
             if playing {
-                paint_pause(p, pos2(xs[2], cy), 22.0, BG);
+                paint_pause(p, pos2(xs[2], cy), 22.0, tm().bg);
             } else {
-                paint_play(p, pos2(xs[2] + 2.0, cy), 22.0, BG);
+                paint_play(p, pos2(xs[2] + 2.0, cy), 22.0, tm().bg);
             }
-            paint_skip(p, pos2(xs[3], cy), 20.0, TEXT, true);
+            paint_skip(p, pos2(xs[3], cy), 20.0, tm().text, true);
             // tekrar simgesi: yuvarlak dikdörtgen döngü + ok, "1" rozeti
-            let rcol = if repeat == Tekrar::Kapali { DIM } else { ACCENT };
+            let rcol = if repeat == Tekrar::Kapali { tm().dim } else { tm().accent };
             let rc = pos2(xs[4], cy - 4.0);
             let rr = Rect::from_center_size(rc, vec2(24.0, 15.0));
             p.rect_stroke(rr, CornerRadius::same(6), Stroke::new(2.2, rcol), egui::StrokeKind::Middle);
             let tip = pos2(rr.right() - 6.0, rr.top());
             p.add(Shape::convex_polygon(vec![tip + vec2(-5.0, -5.0), tip + vec2(2.0, 0.0), tip + vec2(-5.0, 5.0)], rcol, Stroke::NONE));
             if repeat == Tekrar::Tek {
-                p.circle_filled(rc, 7.0, BG);
+                p.circle_filled(rc, 7.0, tm().bg);
                 p.text(rc, Align2::CENTER_CENTER, "1", FontId::new(11.0, FontFamily::Name("kalin".into())), rcol);
             }
             let rlabel = match repeat {
@@ -1098,7 +1224,7 @@ impl App {
             if skim {
                 card(ui, |ui| {
                     ui.label(RichText::new("Hızlı Tur").color(AMBER).size(16.0).family(FontFamily::Name("kalin".into())));
-                    ui.label(RichText::new("Her şarkının en canlı 15 saniyesini dinliyorsun.").color(DIM).size(13.5));
+                    ui.label(RichText::new("Her şarkının en canlı 15 saniyesini dinliyorsun.").color(tm().dim).size(13.5));
                     ui.horizontal(|ui| {
                         if chip(ui, "Tamamını dinle", true).clicked() {
                             self.core.stop_skim_keep_playing();
@@ -1118,7 +1244,7 @@ impl App {
                         self.core.jump_to_peak();
                     }
                     let e = (f.energy * 100.0) as u32;
-                    ui.label(RichText::new(format!("enerji %{e}  ·  {:.1} dB", f.loud_db)).color(DIM).size(13.0));
+                    ui.label(RichText::new(format!("enerji %{e}  ·  {:.1} dB", f.loud_db)).color(tm().dim).size(13.0));
                 });
                 ui.add_space(6.0);
             }
@@ -1134,7 +1260,7 @@ impl App {
                         });
                     }
                 });
-                ui.label(RichText::new("Süre dolarken müzik yalnızca kısılmaz; tizler yavaşça silinir, sanki başka bir odadan geliyormuş gibi uzaklaşır.").color(DIM).size(13.0));
+                ui.label(RichText::new("Süre dolarken müzik yalnızca kısılmaz; tizler yavaşça silinir, sanki başka bir odadan geliyormuş gibi uzaklaşır.").color(tm().dim).size(13.0));
                 ui.horizontal_wrapped(|ui| {
                     let total = st.sleep_total_ms.load(Relaxed) / 60000;
                     if chip(ui, "Kapalı", left == 0).clicked() {
@@ -1154,7 +1280,7 @@ impl App {
                 ui.label(RichText::new("Geçişler").size(16.0).family(FontFamily::Name("kalin".into())));
                 let mut x = xfade;
                 ui.horizontal(|ui| {
-                    ui.label(RichText::new("Çapraz geçiş").color(DIM).size(14.0));
+                    ui.label(RichText::new("Çapraz geçiş").color(tm().dim).size(14.0));
                     if ui.add(egui::Slider::new(&mut x, 0.0..=12.0).step_by(0.5).suffix(" sn")).changed() {
                         self.core.set_xfade(x);
                     }
@@ -1166,7 +1292,7 @@ impl App {
                 }
                 let mut v = st.volume();
                 ui.horizontal(|ui| {
-                    ui.label(RichText::new("Uygulama sesi").color(DIM).size(14.0));
+                    ui.label(RichText::new("Uygulama sesi").color(tm().dim).size(14.0));
                     if ui.add(egui::Slider::new(&mut v, 0.0..=1.0).show_value(false)).changed() {
                         st.set_volume(v);
                     }
@@ -1194,8 +1320,8 @@ impl App {
                             if ui.add(egui::Slider::new(&mut g[i], -10.0..=10.0).vertical().step_by(0.5).show_value(false)).changed() {
                                 changed = true;
                             }
-                            ui.label(RichText::new(format!("{:+.0}", g[i])).size(12.0).color(if g[i].abs() > 0.1 { ACCENT } else { DIM }));
-                            ui.label(RichText::new(*lbl).size(11.5).color(DIM));
+                            ui.label(RichText::new(format!("{:+.0}", g[i])).size(12.0).color(if g[i].abs() > 0.1 { tm().accent } else { tm().dim }));
+                            ui.label(RichText::new(*lbl).size(11.5).color(tm().dim));
                         });
                     }
                 });
@@ -1215,7 +1341,7 @@ impl App {
                     ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
                         let left = queue.len().saturating_sub(qpos + 1);
                         if left > 0 {
-                            ui.label(RichText::new(format!("{left} şarkı")).size(12.5).color(DIM));
+                            ui.label(RichText::new(format!("{left} şarkı")).size(12.5).color(tm().dim));
                         }
                     });
                 });
@@ -1226,22 +1352,22 @@ impl App {
                         (Mode::Akis, _) => "Akış bir sonraki şarkıyı parça bitmeden seçecek.",
                         _ => "Kuyruk boş.",
                     };
-                    ui.label(RichText::new(s).color(DIM).size(13.5));
+                    ui.label(RichText::new(s).color(tm().dim).size(13.5));
                 }
                 for (i, q) in upcoming {
                     let Some(t) = lib.get(q) else { continue };
                     let w = ui.available_width();
                     let (r, resp) = ui.allocate_exact_size(vec2(w, 44.0), Sense::click());
                     if resp.is_pointer_button_down_on() {
-                        ui.painter().rect_filled(r, CornerRadius::same(10), CARD2);
+                        ui.painter().rect_filled(r, CornerRadius::same(10), tm().card2);
                     }
-                    let g1 = text_one_line(ui, &t.title, 14.5, TEXT, w - 56.0, false);
-                    let g2 = text_one_line(ui, if t.artist.is_empty() { t.folder() } else { &t.artist }, 12.0, DIM, w - 56.0, false);
-                    ui.painter().galley(r.left_top() + vec2(6.0, 4.0), g1, TEXT);
-                    ui.painter().galley(r.left_top() + vec2(6.0, 24.0), g2, DIM);
+                    let g1 = text_one_line(ui, &t.title, 14.5, tm().text, w - 56.0, false);
+                    let g2 = text_one_line(ui, if t.artist.is_empty() { t.folder() } else { &t.artist }, 12.0, tm().dim, w - 56.0, false);
+                    ui.painter().galley(r.left_top() + vec2(6.0, 4.0), g1, tm().text);
+                    ui.painter().galley(r.left_top() + vec2(6.0, 24.0), g2, tm().dim);
                     let xr = Rect::from_center_size(pos2(r.right() - 20.0, r.center().y), vec2(40.0, 40.0));
                     let xresp = ui.interact(xr, ui.scope_id().with(("cikar", i)), Sense::click());
-                    ui.painter().text(xr.center(), Align2::CENTER_CENTER, "✕", FontId::proportional(16.0), DIM);
+                    ui.painter().text(xr.center(), Align2::CENTER_CENTER, "✕", FontId::proportional(16.0), tm().dim);
                     if xresp.clicked() {
                         remove = Some(i);
                     } else if resp.clicked() {
@@ -1255,21 +1381,176 @@ impl App {
             } else if let Some(i) = jump {
                 self.core.jump_to(i);
             }
+            if !queue.is_empty() && chip(ui, "Kuyruğu liste olarak kaydet", false).clicked() {
+                self.input.clear();
+                self.sheet = Some(String::new());
+                self.sheet_mode = SheetMode::KuyruguKaydet;
+            }
+            ui.add_space(6.0);
+
+            // ---- görünüm
+            let (tema, vurgu) = self.tema_key;
+            card(ui, |ui| {
+                ui.label(RichText::new("Görünüm").size(16.0).family(FontFamily::Name("kalin".into())));
+                ui.horizontal_wrapped(|ui| {
+                    for (i, name) in TEMALAR.iter().enumerate() {
+                        if chip(ui, name, tema as usize == i).clicked() {
+                            self.core.set_theme(i as u8, vurgu);
+                        }
+                    }
+                });
+                ui.add_space(4.0);
+                ui.horizontal_wrapped(|ui| {
+                    for (i, (name, col)) in VURGULAR.iter().enumerate() {
+                        let (r, resp) = ui.allocate_exact_size(vec2(46.0, 46.0), Sense::click());
+                        ui.painter().circle_filled(r.center(), 16.0, *col);
+                        if vurgu as usize == i {
+                            ui.painter().circle_stroke(r.center(), 20.0, Stroke::new(2.5, tm().text));
+                        }
+                        if resp.clicked() {
+                            self.core.set_theme(tema, i as u8);
+                            self.core.ctrl.lock().unwrap().toast(format!("Vurgu rengi: {name}"));
+                        }
+                    }
+                });
+            });
             ui.add_space(20.0);
         });
     }
 
-    /// Uzun basınca açılan eylem menüsü
+    /// Çalma listeleri ve liste ayrıntısı
+    fn playlists_view(&mut self, ui: &mut Ui) {
+        let lists = self.core.ctrl.lock().unwrap().playlists.clone();
+        match self.lib_view.clone() {
+            LibView::Liste(name) => {
+                let Some(items) = lists.get(&name).cloned() else {
+                    self.lib_view = LibView::Listeler;
+                    return;
+                };
+                ui.horizontal(|ui| {
+                    if chip(ui, "‹ Listeler", false).clicked() {
+                        self.lib_view = LibView::Listeler;
+                    }
+                    ui.label(RichText::new(&name).size(19.0).family(FontFamily::Name("kalin".into())));
+                });
+                ui.label(RichText::new(format!("{} şarkı", items.len())).color(tm().dim).size(13.0));
+                ui.horizontal_wrapped(|ui| {
+                    if chip(ui, "Çal", true).clicked() && !items.is_empty() {
+                        if self.core.ctrl.lock().unwrap().mode != Mode::Sirali {
+                            self.core.set_mode(Mode::Sirali);
+                        }
+                        self.core.play_list(items.clone(), 0);
+                    }
+                    if chip(ui, "Karıştır", false).clicked() && !items.is_empty() {
+                        self.core.set_mode(Mode::Karisik);
+                        let k = (now_secs() as usize) % items.len();
+                        self.core.play_list(items.clone(), k);
+                    }
+                    if chip(ui, "Hızlı Tur", false).clicked() && !items.is_empty() {
+                        self.core.start_skim(items.clone());
+                        self.tab = Tab::Caliyor;
+                    }
+                    if chip(ui, "Listeyi sil", false).clicked() {
+                        self.core.delete_playlist(&name);
+                        self.lib_view = LibView::Listeler;
+                    }
+                });
+                ui.add_space(4.0);
+                if items.is_empty() {
+                    ui.label(RichText::new("Liste boş. Kitaplıkta bir şarkıya uzun basıp \"Listeye ekle\"yi seç.").color(tm().dim));
+                    return;
+                }
+                let lib = self.core.lib.read().unwrap();
+                let mut play: Option<usize> = None;
+                let mut remove: Option<usize> = None;
+                egui::ScrollArea::vertical().id_salt("liste_ic").auto_shrink([false, false]).show_rows(ui, 56.0, items.len(), |ui, range| {
+                    for i in range {
+                        let p = &items[i];
+                        let (title, sub) = lib.get(p).map(|t| (t.title.clone(), t.artist.clone())).unwrap_or_else(|| (p.rsplit('/').next().unwrap_or("?").to_string(), "dosya bulunamadı".into()));
+                        let w = ui.available_width();
+                        let (r, resp) = ui.allocate_exact_size(vec2(w, 56.0), Sense::click());
+                        if resp.is_pointer_button_down_on() {
+                            ui.painter().rect_filled(r.shrink2(vec2(0.0, 2.0)), CornerRadius::same(12), tm().card);
+                        }
+                        let g1 = text_one_line(ui, &title, 15.5, tm().text, w - 60.0, false);
+                        let g2 = text_one_line(ui, &sub, 12.5, tm().dim, w - 60.0, false);
+                        ui.painter().galley(r.left_top() + vec2(8.0, 8.0), g1, tm().text);
+                        ui.painter().galley(r.left_top() + vec2(8.0, 31.0), g2, tm().dim);
+                        let xr = Rect::from_center_size(pos2(r.right() - 22.0, r.center().y), vec2(44.0, 44.0));
+                        let xresp = ui.interact(xr, ui.scope_id().with(("lsil", i)), Sense::click());
+                        ui.painter().text(xr.center(), Align2::CENTER_CENTER, "✕", FontId::proportional(16.0), tm().dim);
+                        if xresp.clicked() {
+                            remove = Some(i);
+                        } else if resp.clicked() {
+                            play = Some(i);
+                        }
+                    }
+                });
+                drop(lib);
+                if let Some(i) = remove {
+                    self.core.remove_from_playlist(&name, i);
+                } else if let Some(i) = play {
+                    if self.core.ctrl.lock().unwrap().mode == Mode::Akis {
+                        self.core.set_mode(Mode::Sirali);
+                    }
+                    self.core.play_list(items, i);
+                }
+            }
+            _ => {
+                ui.horizontal(|ui| {
+                    if chip(ui, "+ Yeni liste", true).clicked() {
+                        self.input.clear();
+                        self.sheet = Some(String::new());
+                        self.sheet_mode = SheetMode::YeniListe;
+                    }
+                    if chip(ui, "Kuyruğu kaydet", false).clicked() {
+                        self.input.clear();
+                        self.sheet = Some(String::new());
+                        self.sheet_mode = SheetMode::KuyruguKaydet;
+                    }
+                });
+                ui.add_space(4.0);
+                if lists.is_empty() {
+                    ui.add_space(20.0);
+                    ui.label(RichText::new("Henüz çalma listen yok. \"+ Yeni liste\" ile oluştur, ya da bir şarkıya uzun basıp \"Listeye ekle\"yi seç.").color(tm().dim));
+                    return;
+                }
+                egui::ScrollArea::vertical().id_salt("listeler").auto_shrink([false, false]).show(ui, |ui| {
+                    for (name, items) in &lists {
+                        let w = ui.available_width();
+                        let (r, resp) = ui.allocate_exact_size(vec2(w, 64.0), Sense::click());
+                        ui.painter().rect_filled(r.shrink2(vec2(0.0, 3.0)), CornerRadius::same(16), if resp.is_pointer_button_down_on() { tm().card2 } else { tm().card });
+                        let ic = Rect::from_min_size(r.left_top() + vec2(10.0, 12.0), vec2(40.0, 40.0));
+                        ui.painter().rect_filled(ic, CornerRadius::same(10), tm().accent.linear_multiply(0.25));
+                        for k in 0..3 {
+                            let y = ic.top() + 13.0 + k as f32 * 7.0;
+                            ui.painter().line_segment([pos2(ic.left() + 10.0, y), pos2(ic.right() - 10.0, y)], Stroke::new(2.2, tm().accent));
+                        }
+                        let g = text_one_line(ui, name, 16.0, tm().text, w - 80.0, true);
+                        ui.painter().galley(pos2(ic.right() + 12.0, r.top() + 13.0), g, tm().text);
+                        ui.painter().text(pos2(ic.right() + 12.0, r.top() + 44.0), Align2::LEFT_CENTER, format!("{} şarkı", items.len()), FontId::proportional(12.5), tm().dim);
+                        if resp.clicked() {
+                            self.lib_view = LibView::Liste(name.clone());
+                        }
+                    }
+                });
+            }
+        }
+    }
+
+    /// Uzun basınca açılan eylem menüsü (ve liste/etiket formları)
     fn action_sheet(&mut self, ctx: &egui::Context) {
         let Some(path) = self.sheet.clone() else { return };
-        let (title, artist) = {
+        let (title, artist, album) = {
             let lib = self.core.lib.read().unwrap();
-            lib.get(&path).map(|t| (t.title.clone(), t.artist.clone())).unwrap_or_default()
+            lib.get(&path).map(|t| (t.title.clone(), t.artist.clone(), t.album.clone())).unwrap_or_default()
         };
-        let is_fav = self.core.ctrl.lock().unwrap().stats.get(&path).map(|s| s.fav).unwrap_or(false);
+        let (is_fav, lists) = {
+            let c = self.core.ctrl.lock().unwrap();
+            (c.stats.get(&path).map(|s| s.fav).unwrap_or(false), c.playlists.keys().cloned().collect::<Vec<_>>())
+        };
         let screen = ctx.content_rect();
         let mut close = false;
-        // arka plan karartma
         egui::Area::new(egui::Id::new("menu_arka")).order(egui::Order::Foreground).fixed_pos(screen.min).show(ctx, |ui| {
             let (r, resp) = ui.allocate_exact_size(screen.size(), Sense::click());
             ui.painter().rect_filled(r, CornerRadius::ZERO, Color32::from_black_alpha(150));
@@ -1277,38 +1558,113 @@ impl App {
                 close = true;
             }
         });
+        let mode = self.sheet_mode.clone();
         let mut action: Option<u8> = None;
+        let mut next_mode: Option<SheetMode> = None;
+        let mut chosen_list: Option<String> = None;
         egui::Area::new(egui::Id::new("menu"))
             .order(egui::Order::Tooltip)
             .anchor(Align2::CENTER_BOTTOM, vec2(0.0, -(self.insets.1 + 8.0)))
             .show(ctx, |ui| {
-                Frame::new().fill(CARD).corner_radius(22).inner_margin(Margin::same(16)).show(ui, |ui| {
+                Frame::new().fill(tm().card).corner_radius(22).inner_margin(Margin::same(16)).show(ui, |ui| {
                     ui.set_width(screen.width() - 48.0);
-                    ui.label(RichText::new(&title).size(17.0).family(FontFamily::Name("kalin".into())));
-                    if !artist.is_empty() {
-                        ui.label(RichText::new(&artist).size(13.5).color(DIM));
-                    }
-                    ui.add_space(8.0);
-                    let items: [(u8, &str); 5] = [
-                        (1, "Sıradaki olarak çal"),
-                        (2, "Kuyruğa ekle"),
-                        (3, if is_fav { "Favorilerden çıkar" } else { "Favorilere ekle" }),
-                        (4, "Bu şarkıdan Akış başlat"),
-                        (5, "Hızlı Tur'da en canlı bölümünü dinle"),
-                    ];
-                    for (id, label) in items {
+                    let row = |ui: &mut Ui, label: &str| -> bool {
                         let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 48.0), Sense::click());
                         if resp.is_pointer_button_down_on() {
-                            ui.painter().rect_filled(r, CornerRadius::same(12), CARD2);
+                            ui.painter().rect_filled(r, CornerRadius::same(12), tm().card2);
                         }
-                        ui.painter().text(r.left_center() + vec2(8.0, 0.0), Align2::LEFT_CENTER, label, FontId::proportional(16.0), TEXT);
-                        if resp.clicked() {
-                            action = Some(id);
+                        ui.painter().text(r.left_center() + vec2(8.0, 0.0), Align2::LEFT_CENTER, label, FontId::proportional(16.0), tm().text);
+                        resp.clicked()
+                    };
+                    let field = |ui: &mut Ui, label: &str, v: &mut String, focus: bool| {
+                        ui.label(RichText::new(label).size(13.0).color(tm().dim));
+                        let r = ui.add(egui::TextEdit::singleline(v).desired_width(f32::INFINITY).margin(Margin::symmetric(12, 10)).background_color(tm().card2));
+                        if focus && !r.has_focus() && ui.input(|i| i.pointer.any_pressed()) == false && v.is_empty() {
+                            r.request_focus();
+                        }
+                    };
+                    let header = |ui: &mut Ui, h: &str| {
+                        ui.label(RichText::new(h).size(17.0).family(FontFamily::Name("kalin".into())));
+                    };
+                    match mode {
+                        SheetMode::Ana => {
+                            header(ui, &title);
+                            if !artist.is_empty() {
+                                ui.label(RichText::new(&artist).size(13.5).color(tm().dim));
+                            }
+                            ui.add_space(6.0);
+                            let items: [(u8, &str); 7] = [
+                                (1, "Sıradaki olarak çal"),
+                                (2, "Kuyruğa ekle"),
+                                (6, "Listeye ekle…"),
+                                (3, if is_fav { "Favorilerden çıkar" } else { "Favorilere ekle" }),
+                                (4, "Bu şarkıdan Akış başlat"),
+                                (5, "En canlı 15 saniyesini dinle"),
+                                (7, "Etiketleri düzenle"),
+                            ];
+                            for (id, label) in items {
+                                if row(ui, label) {
+                                    action = Some(id);
+                                }
+                            }
+                        }
+                        SheetMode::ListeyeEkle => {
+                            header(ui, "Listeye ekle");
+                            ui.label(RichText::new(&title).size(13.5).color(tm().dim));
+                            ui.add_space(6.0);
+                            egui::ScrollArea::vertical().max_height(320.0).show(ui, |ui| {
+                                for l in &lists {
+                                    if row(ui, l) {
+                                        chosen_list = Some(l.clone());
+                                    }
+                                }
+                            });
+                            if row(ui, "+ Yeni liste oluştur") {
+                                next_mode = Some(SheetMode::YeniListe);
+                            }
+                        }
+                        SheetMode::YeniListe | SheetMode::KuyruguKaydet => {
+                            header(ui, if mode == SheetMode::YeniListe { "Yeni çalma listesi" } else { "Kuyruğu liste olarak kaydet" });
+                            field(ui, "Liste adı", &mut self.input, true);
+                            ui.add_space(8.0);
+                            ui.horizontal(|ui| {
+                                if chip(ui, "  Kaydet  ", true).clicked() {
+                                    action = Some(20);
+                                }
+                                if chip(ui, "Vazgeç", false).clicked() {
+                                    close = true;
+                                }
+                            });
+                        }
+                        SheetMode::Etiket => {
+                            header(ui, "Etiketleri düzenle");
+                            ui.label(RichText::new(path.rsplit('/').next().unwrap_or("")).size(12.0).color(tm().dim));
+                            field(ui, "Başlık", &mut self.input, false);
+                            field(ui, "Sanatçı", &mut self.input2, false);
+                            field(ui, "Albüm", &mut self.input3, false);
+                            ui.add_space(8.0);
+                            ui.horizontal(|ui| {
+                                if chip(ui, "  Kaydet  ", true).clicked() {
+                                    action = Some(21);
+                                }
+                                if chip(ui, "Vazgeç", false).clicked() {
+                                    close = true;
+                                }
+                            });
                         }
                     }
                 });
             });
+        if let Some(m) = next_mode {
+            self.input.clear();
+            self.sheet_mode = m;
+        }
+        if let Some(l) = chosen_list {
+            self.core.add_to_playlist(&l, &path);
+            close = true;
+        }
         if let Some(a) = action {
+            close = true;
             match a {
                 1 => self.core.play_next(&path),
                 2 => self.core.enqueue(&path),
@@ -1321,14 +1677,45 @@ impl App {
                     self.core.play_flow_from(&path);
                     self.tab = Tab::Caliyor;
                 }
-                _ => {
-                    self.core.start_skim(vec![path.clone()]);
+                5 => self.core.start_skim(vec![path.clone()]),
+                6 => {
+                    self.sheet_mode = SheetMode::ListeyeEkle;
+                    close = false;
                 }
+                7 => {
+                    self.input = title.clone();
+                    self.input2 = artist.clone();
+                    self.input3 = album.clone();
+                    self.sheet_mode = SheetMode::Etiket;
+                    close = false;
+                }
+                20 => {
+                    let name = self.input.trim().to_string();
+                    if mode == SheetMode::KuyruguKaydet {
+                        self.core.save_queue_as(&name);
+                    } else if self.core.create_playlist(&name) {
+                        if path.is_empty() {
+                            self.core.ctrl.lock().unwrap().toast(format!("\"{name}\" oluşturuldu"));
+                        } else {
+                            self.core.add_to_playlist(&name, &path);
+                        }
+                    } else {
+                        close = name.is_empty();
+                    }
+                }
+                21 => {
+                    let ok = self.core.edit_tags(&path, &self.input, &self.input2, &self.input3);
+                    close = ok;
+                    if ok {
+                        self.view_key.0 = 0;
+                    }
+                }
+                _ => {}
             }
-            close = true;
         }
         if close {
             self.sheet = None;
+            self.sheet_mode = SheetMode::Ana;
         }
     }
 
@@ -1354,7 +1741,7 @@ impl App {
                     .inner_margin(Margin::symmetric(16, 10))
                     .show(ui, |ui| {
                         ui.set_max_width(ctx.content_rect().width() - 60.0);
-                        ui.label(RichText::new(m).color(TEXT.linear_multiply(alpha)).size(14.5));
+                        ui.label(RichText::new(m).color(tm().text.linear_multiply(alpha)).size(14.5));
                     });
             });
         }

@@ -268,3 +268,28 @@ pub fn read_cover(path: &str) -> Option<Vec<u8>> {
     }
     best
 }
+
+/// Etiketleri dosyaya yaz (lofty). Boş alanlar silinir.
+pub fn write_tags(path: &str, title: &str, artist: &str, album: &str) -> Result<(), String> {
+    use lofty::config::WriteOptions;
+    use lofty::prelude::*;
+    use lofty::tag::Tag;
+    let mut tf = lofty::read_from_path(path).map_err(|e| e.to_string())?;
+    let tt = tf.primary_tag_type();
+    if tf.primary_tag_mut().is_none() {
+        tf.insert_tag(Tag::new(tt));
+    }
+    let tag = tf.primary_tag_mut().ok_or("etiket oluşturulamadı")?;
+    for (v, set, rem) in [
+        (title, Tag::set_title as fn(&mut Tag, String), Tag::remove_title as fn(&mut Tag)),
+        (artist, Tag::set_artist, Tag::remove_artist),
+        (album, Tag::set_album, Tag::remove_album),
+    ] {
+        if v.trim().is_empty() {
+            rem(tag);
+        } else {
+            set(tag, v.trim().to_string());
+        }
+    }
+    tag.save_to_path(path, WriteOptions::default()).map_err(|e| e.to_string())
+}

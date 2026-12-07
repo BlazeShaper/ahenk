@@ -85,6 +85,32 @@ pub fn insets() -> Option<(i32, i32)> {
     })
 }
 
+/// "Tüm dosyalara erişim" (etiket düzenleme için dosyaya yazma) verilmiş mi
+pub fn has_all_files_access() -> bool {
+    with_activity(|env, _| {
+        env.call_static_method(jni_str!("android/os/Environment"), jni_str!("isExternalStorageManager"), jni_sig!("()Z"), &[])?.z()
+    })
+    .unwrap_or(false)
+}
+
+/// Ayarlar'da bu uygulamanın "Tüm dosyalara erişim" sayfasını aç
+pub fn request_all_files_access() {
+    with_activity(|env, act| {
+        let action = env.new_string("android.settings.MANAGE_APP_ALL_FILES_ACCESS_PERMISSION")?;
+        let uri_s = env.new_string("package:com.ugur.ahenk")?;
+        let uri = env
+            .call_static_method(jni_str!("android/net/Uri"), jni_str!("parse"), jni_sig!("(Ljava/lang/String;)Landroid/net/Uri;"), &[(&uri_s).into()])?
+            .l()?;
+        let intent = env.new_object(
+            jni_str!("android/content/Intent"),
+            jni_sig!("(Ljava/lang/String;Landroid/net/Uri;)V"),
+            &[(&action).into(), (&uri).into()],
+        )?;
+        env.call_method(act, jni_str!("startActivity"), jni_sig!("(Landroid/content/Intent;)V"), &[(&intent).into()])?;
+        Ok(())
+    });
+}
+
 /// Geri tuşu: uygulamayı kapatmadan arka plana al (müzik sürsün)
 pub fn move_to_back() {
     with_activity(|env, act| {
