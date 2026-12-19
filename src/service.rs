@@ -65,68 +65,140 @@ pub fn init() {
     run("servis init", |env| {
         let act = activity(env);
         let cl = env.call_method(&act, jni_str!("getClassLoader"), jni_sig!("()Ljava/lang/ClassLoader;"), &[])?.l()?;
-        let name = env.new_string("com.ugur.ahenk.CalmaServisi")?;
-        let cls = env.call_method(&cl, jni_str!("loadClass"), jni_sig!("(Ljava/lang/String;)Ljava/lang/Class;"), &[(&name).into()])?.l()?;
-        let cls: JClass = unsafe { JClass::from_raw(env, cls.into_raw()) };
-        let methods = [
-            unsafe {
-                NativeMethod::from_raw_parts(
-                    jni_str!("nativeKomut"),
-                    jni_str!("(Landroid/app/Service;Landroid/content/Intent;)V"),
-                    native_komut as *mut c_void,
-                )
-            },
-            unsafe { NativeMethod::from_raw_parts(jni_str!("nativeOdak"), jni_str!("(I)V"), native_odak as *mut c_void) },
-        ];
-        unsafe { env.register_native_methods(&cls, &methods)? };
-        let g = env.new_global_ref(&cls)?;
-        *CLASS.lock().unwrap() = Some(g);
-        // medya oturumu geri çağrı sınıfı
-        let name2 = env.new_string("com.ugur.ahenk.MedyaGeriCagri")?;
-        let cls2 = env.call_method(&cl, jni_str!("loadClass"), jni_sig!("(Ljava/lang/String;)Ljava/lang/Class;"), &[(&name2).into()])?.l()?;
-        let cls2: JClass = unsafe { JClass::from_raw(env, cls2.into_raw()) };
-        let m2 = [
-            unsafe { NativeMethod::from_raw_parts(jni_str!("nativeKontrol"), jni_str!("(IJ)V"), native_kontrol as *mut c_void) },
-            unsafe { NativeMethod::from_raw_parts(jni_str!("nativeMedya"), jni_str!("(ILjava/lang/String;)V"), native_medya as *mut c_void) },
-        ];
-        unsafe { env.register_native_methods(&cls2, &m2)? };
-        let g2 = env.new_global_ref(&cls2)?;
-        *CB_CLASS.lock().unwrap() = Some(g2);
-        // Android Auto gezinme servisi
-        let name3 = env.new_string("com.ugur.ahenk.AutoServisi")?;
-        let cls3 = env.call_method(&cl, jni_str!("loadClass"), jni_sig!("(Ljava/lang/String;)Ljava/lang/Class;"), &[(&name3).into()])?.l()?;
-        let cls3: JClass = unsafe { JClass::from_raw(env, cls3.into_raw()) };
-        let m3 = [
-            unsafe {
-                NativeMethod::from_raw_parts(
-                    jni_str!("nativeAutoOlustur"),
-                    jni_str!("(Landroid/service/media/MediaBrowserService;)V"),
-                    native_auto_olustur as *mut c_void,
-                )
-            },
-            unsafe {
-                NativeMethod::from_raw_parts(
-                    jni_str!("nativeAutoKok"),
-                    jni_str!("()Landroid/service/media/MediaBrowserService$BrowserRoot;"),
-                    native_auto_kok as *mut c_void,
-                )
-            },
-            unsafe {
-                NativeMethod::from_raw_parts(
-                    jni_str!("nativeAutoCocuklar"),
-                    jni_str!("(Ljava/lang/String;Landroid/service/media/MediaBrowserService$Result;)V"),
-                    native_auto_cocuklar as *mut c_void,
-                )
-            },
-        ];
-        unsafe { env.register_native_methods(&cls3, &m3)? };
+        let mut load = |env: &mut Env<'_>, n: &str| -> jni::errors::Result<jni::sys::jobject> {
+            let name = env.new_string(n)?;
+            Ok(env.call_method(&cl, jni_str!("loadClass"), jni_sig!("(Ljava/lang/String;)Ljava/lang/Class;"), &[(&name).into()])?.l()?.into_raw())
+        };
+        let (a, b, c) = (load(env, "com.ugur.ahenk.CalmaServisi")?, load(env, "com.ugur.ahenk.MedyaGeriCagri")?, load(env, "com.ugur.ahenk.AutoServisi")?);
+        let r = unsafe { register(env, a, b, c) };
         std::mem::forget(act);
-        log::info!("CalmaServisi kaydedildi");
-        Ok(())
+        r
     });
 }
 
+/// Yerel metotları kaydet, servis ve geri çağrı sınıflarını sakla
+unsafe fn register(env: &mut Env<'_>, svc: jni::sys::jobject, cb: jni::sys::jobject, auto: jni::sys::jobject) -> jni::errors::Result<()> {
+    let cls: JClass = unsafe { JClass::from_raw(env, svc) };
+    let methods = [
+        unsafe {
+            NativeMethod::from_raw_parts(
+                jni_str!("nativeKomut"),
+                jni_str!("(Landroid/app/Service;Landroid/content/Intent;)V"),
+                native_komut as *mut c_void,
+            )
+        },
+        unsafe { NativeMethod::from_raw_parts(jni_str!("nativeOdak"), jni_str!("(I)V"), native_odak as *mut c_void) },
+    ];
+    unsafe { env.register_native_methods(&cls, &methods)? };
+    let g = env.new_global_ref(&cls)?;
+    // medya oturumu geri çağrı sınıfı
+    let cls2: JClass = unsafe { JClass::from_raw(env, cb) };
+    let m2 = [
+        unsafe { NativeMethod::from_raw_parts(jni_str!("nativeKontrol"), jni_str!("(IJ)V"), native_kontrol as *mut c_void) },
+        unsafe { NativeMethod::from_raw_parts(jni_str!("nativeMedya"), jni_str!("(ILjava/lang/String;)V"), native_medya as *mut c_void) },
+    ];
+    unsafe { env.register_native_methods(&cls2, &m2)? };
+    let g2 = env.new_global_ref(&cls2)?;
+    // Android Auto gezinme servisi
+    let cls3: JClass = unsafe { JClass::from_raw(env, auto) };
+    let m3 = [
+        unsafe {
+            NativeMethod::from_raw_parts(
+                jni_str!("nativeAutoOlustur"),
+                jni_str!("(Landroid/service/media/MediaBrowserService;)V"),
+                native_auto_olustur as *mut c_void,
+            )
+        },
+        unsafe {
+            NativeMethod::from_raw_parts(
+                jni_str!("nativeAutoKok"),
+                jni_str!("()Landroid/service/media/MediaBrowserService$BrowserRoot;"),
+                native_auto_kok as *mut c_void,
+            )
+        },
+        unsafe {
+            NativeMethod::from_raw_parts(
+                jni_str!("nativeAutoCocuklar"),
+                jni_str!("(Ljava/lang/String;Landroid/service/media/MediaBrowserService$Result;)V"),
+                native_auto_cocuklar as *mut c_void,
+            )
+        },
+    ];
+    unsafe { env.register_native_methods(&cls3, &m3)? };
+    *CLASS.lock().unwrap() = Some(g);
+    *CB_CLASS.lock().unwrap() = Some(g2);
+    log::info!("CalmaServisi kaydedildi");
+    Ok(())
+}
+
+/// Kütüphane yüklenince (etkinlik ya da — kulaklık düğmesiyle soğuk başlatmada —
+/// CalmaServisi'nin static bloğu tarafından): yerel metotları hemen kaydet.
+#[unsafe(no_mangle)]
+pub extern "system" fn JNI_OnLoad(vm: *mut jni::sys::JavaVM, _: *mut c_void) -> jni::sys::jint {
+    crate::init_log();
+    let vm = unsafe { JavaVM::from_raw(vm) };
+    let r = vm.attach_current_thread(|env: &mut Env<'_>| -> jni::errors::Result<()> {
+        let a = env.find_class(jni_str!("com/ugur/ahenk/CalmaServisi"))?.into_raw();
+        let b = env.find_class(jni_str!("com/ugur/ahenk/MedyaGeriCagri"))?.into_raw();
+        let c = env.find_class(jni_str!("com/ugur/ahenk/AutoServisi"))?.into_raw();
+        unsafe { register(env, a, b, c) }
+    });
+    if let Err(e) = r {
+        // sınıf yükleyicisi uygulamanınki değilse init() sonra dener
+        log::info!("JNI_OnLoad kayıt ertelendi: {e:?}");
+        let _ = vm.attach_current_thread(|env: &mut Env<'_>| -> jni::errors::Result<()> {
+            if env.exception_check() {
+                env.exception_clear();
+            }
+            Ok(())
+        });
+    }
+    jni::sys::JNI_VERSION_1_6
+}
+
+/// Süreç yalnızca servis için başlatıldıysa (etkinlik yok): Android bağlamını ve
+/// çekirdeği servisten kur.
+fn cold_start(env: &mut Env<'_>, svc: &JObject<'_>) -> jni::errors::Result<()> {
+    if ndk_context_ready() {
+        return Ok(());
+    }
+    let app = env.call_method(svc, jni_str!("getApplicationContext"), jni_sig!("()Landroid/content/Context;"), &[])?.l()?;
+    let dir = env.call_method(&app, jni_str!("getFilesDir"), jni_sig!("()Ljava/io/File;"), &[])?.l()?;
+    let ds = env.call_method(&dir, jni_str!("getAbsolutePath"), jni_sig!("()Ljava/lang/String;"), &[])?.l()?;
+    let ds: JString = unsafe { JString::from_raw(env, ds.into_raw()) };
+    let data_dir = ds.try_to_string(env)?;
+    let g = env.new_global_ref(&app)?.into_raw();
+    let vm = env.get_java_vm()?;
+    unsafe { ndk_context::initialize_android_context(vm.get_raw().cast(), g.cast()) };
+    log::info!("soğuk başlatma (servis): {data_dir}");
+    crate::core::core(data_dir.into());
+    Ok(())
+}
+
+fn _env_vm(env: *mut jni::sys::JNIEnv) -> *mut jni::sys::JavaVM {
+    let mut vm: *mut jni::sys::JavaVM = std::ptr::null_mut();
+    unsafe { ((**env).v1_1.GetJavaVM)(env, &mut vm) };
+    vm
+}
+
+fn ndk_context_ready() -> bool {
+    ndk_context::is_initialized()
+}
+
 extern "system" fn native_komut(_env: *mut jni::sys::JNIEnv, _cls: jclass, svc: jobject, intent: jobject) {
+    if !ndk_context_ready() {
+        let vm = unsafe { JavaVM::from_raw(_env_vm(_env)) };
+        let _ = vm.attach_current_thread(|env: &mut Env<'_>| -> jni::errors::Result<()> {
+            let svc_o = unsafe { JObject::from_raw(env, svc) };
+            let r = cold_start(env, &svc_o);
+            std::mem::forget(svc_o);
+            if env.exception_check() {
+                env.exception_describe();
+                env.exception_clear();
+            }
+            r
+        });
+    }
     let action = run("nativeKomut", |env| {
         let svc_o = unsafe { JObject::from_raw(env, svc) };
         let g = env.new_global_ref(&svc_o)?;

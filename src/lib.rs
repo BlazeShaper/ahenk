@@ -11,12 +11,16 @@ mod ui;
 
 pub static ANDROID_APP: std::sync::Mutex<Option<winit::platform::android::activity::AndroidApp>> = std::sync::Mutex::new(None);
 
-#[unsafe(no_mangle)]
-fn android_main(app: winit::platform::android::activity::AndroidApp) {
+pub(crate) fn init_log() {
     android_logger::init_once(android_logger::Config::default().with_max_level(log::LevelFilter::Info).with_tag("Ahenk").with_filter(android_logger::FilterBuilder::new().parse("info,symphonia=warn,symphonia_core=error,symphonia_format_isomp4=warn,symphonia_bundle_mp3=warn").build()));
     std::panic::set_hook(Box::new(|info| {
         log::error!("PANİK: {info}");
     }));
+}
+
+#[unsafe(no_mangle)]
+fn android_main(app: winit::platform::android::activity::AndroidApp) {
+    init_log();
     let data_dir = app.internal_data_path().unwrap_or_else(|| "/data/data/com.ugur.ahenk/files".into());
     log::info!("Ahenk başlıyor, veri klasörü: {}", data_dir.display());
     service::init();

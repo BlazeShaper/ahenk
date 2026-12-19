@@ -238,6 +238,9 @@ def _kontrol(code):
 
 CLASSES = [
     (SERVICE, SVC, [FOCUS_IF], [
+        # static {}: System.loadLibrary("ahenk") — süreç yalnızca servis için (kulaklık düğmesiyle)
+        # başlatıldığında da Rust kütüphanesi yüklensin. const-string v0 ; invoke-static {v0} ; return-void
+        ("<clinit>", "V", [], 0x10008, (1, 0, 1, [0x001a, ("S", "ahenk"), 0x1071, ("M", "Ljava/lang/System;", "loadLibrary", "V", [STR]), 0x0000, 0x000e])),
         ("<init>", "V", [], 0x10001, (1, 1, 1, [0x1070, ("M", SVC, "<init>", "V", []), 0x0000, 0x000e])),
         ("nativeKomut", "V", [SVC, INTENT], 0x109, None),
         ("nativeOdak", "V", ["I"], 0x109, None),
@@ -291,7 +294,7 @@ def build_dex():
             method_refs.add((cls, name, ret, tuple(params)))
             if code:
                 for u in code[3]:
-                    if isinstance(u, tuple):
+                    if isinstance(u, tuple) and u[0] == "M":
                         method_refs.add((u[1], u[2], u[3], tuple(u[4])))
     types = set()
     protos = set()
@@ -301,6 +304,10 @@ def build_dex():
         types.update([c, r] + list(ps))
         protos.add((r, ps))
     strings = set(types) | {n for _, n, _, _ in method_refs}
+    for _, _, _, meths in CLASSES:
+        for m in meths:
+            if m[4]:
+                strings.update(u[1] for u in m[4][3] if isinstance(u, tuple) and u[0] == "S")
     for r, ps in protos:
         strings.add(_shorty(r) + "".join(_shorty(p) for p in ps))
     strings = sorted(strings, key=_mutf8_key)
@@ -344,7 +351,10 @@ def build_dex():
             regs, ins, outs, units = code
             words = []
             for u in units:
-                words.append(M[(u[1], u[2], u[3], tuple(u[4]))] if isinstance(u, tuple) else u)
+                if isinstance(u, tuple):
+                    words.append(S[u[1]] if u[0] == "S" else M[(u[1], u[2], u[3], tuple(u[4]))])
+                else:
+                    words.append(u)
             b = struct.pack("<HHHHII", regs, ins, outs, 0, 0, len(words)) + b"".join(struct.pack("<H", w) for w in words)
             o = put(b)
             first_code = first_code or o
