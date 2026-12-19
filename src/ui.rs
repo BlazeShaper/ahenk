@@ -22,6 +22,8 @@ pub struct Tema {
     pub card: Color32,
     pub card2: Color32,
     pub accent: Color32,
+    pub accent_text: Color32,
+    pub on_accent: Color32,
     pub text: Color32,
     pub dim: Color32,
     pub light: bool,
@@ -43,6 +45,8 @@ static TEMA: std::sync::RwLock<Tema> = std::sync::RwLock::new(Tema {
     card: Color32::from_rgb(0x1b, 0x16, 0x27),
     card2: Color32::from_rgb(0x27, 0x20, 0x38),
     accent: Color32::from_rgb(0xff, 0x8a, 0x5c),
+    accent_text: Color32::from_rgb(0xff, 0x8a, 0x5c),
+    on_accent: Color32::from_rgb(0x0f, 0x0c, 0x17),
     text: Color32::from_rgb(0xef, 0xe9, 0xf7),
     dim: Color32::from_rgb(0x9a, 0x90, 0xad),
     light: false,
@@ -52,14 +56,22 @@ fn tm() -> Tema {
     *TEMA.read().unwrap()
 }
 
+fn vurgu_yazisi(renk: Color32, acik: bool) -> Color32 {
+    if acik { lerp_color(renk, Color32::BLACK, 0.5) } else { renk }
+}
+
 fn make_tema(tema: u8, vurgu: u8) -> Tema {
     let accent = VURGULAR[(vurgu as usize).min(VURGULAR.len() - 1)].1;
+    let koyu = Color32::from_rgb(0x1d, 0x17, 0x24);
+    let accent_text = vurgu_yazisi(accent, tema == 2);
     match tema {
         1 => Tema {
             bg: Color32::BLACK,
             card: Color32::from_rgb(0x0e, 0x0b, 0x14),
             card2: Color32::from_rgb(0x1c, 0x17, 0x27),
             accent,
+            accent_text,
+            on_accent: Color32::BLACK,
             text: Color32::from_rgb(0xef, 0xe9, 0xf7),
             dim: Color32::from_rgb(0x94, 0x8a, 0xa6),
             light: false,
@@ -68,8 +80,10 @@ fn make_tema(tema: u8, vurgu: u8) -> Tema {
             bg: Color32::from_rgb(0xf6, 0xf3, 0xf8),
             card: Color32::WHITE,
             card2: Color32::from_rgb(0xea, 0xe4, 0xf0),
-            accent: lerp_color(accent, Color32::BLACK, 0.12),
-            text: Color32::from_rgb(0x1d, 0x17, 0x24),
+            accent,
+            accent_text,
+            on_accent: koyu,
+            text: koyu,
             dim: Color32::from_rgb(0x6d, 0x64, 0x79),
             light: true,
         },
@@ -78,6 +92,8 @@ fn make_tema(tema: u8, vurgu: u8) -> Tema {
             card: Color32::from_rgb(0x1b, 0x16, 0x27),
             card2: Color32::from_rgb(0x27, 0x20, 0x38),
             accent,
+            accent_text,
+            on_accent: Color32::from_rgb(0x0f, 0x0c, 0x17),
             text: Color32::from_rgb(0xef, 0xe9, 0xf7),
             dim: Color32::from_rgb(0x9a, 0x90, 0xad),
             light: false,
@@ -226,7 +242,7 @@ fn apply_style(ctx: &egui::Context) {
         s.text_styles.insert(Small, FontId::new(13.0, FontFamily::Proportional));
         s.spacing.item_spacing = vec2(8.0, 8.0);
         s.spacing.button_padding = vec2(14.0, 9.0);
-        s.spacing.interact_size.y = 40.0;
+        s.spacing.interact_size.y = 48.0;
         s.spacing.slider_width = 220.0;
         let v = &mut s.visuals;
         *v = if tm().light { egui::Visuals::light() } else { egui::Visuals::dark() };
@@ -235,7 +251,7 @@ fn apply_style(ctx: &egui::Context) {
         v.extreme_bg_color = tm().card2;
         v.override_text_color = Some(tm().text);
         v.selection.bg_fill = tm().accent.linear_multiply(0.5);
-        v.selection.stroke = Stroke::new(1.0, tm().accent);
+        v.selection.stroke = Stroke::new(1.0, tm().accent_text);
         v.widgets.inactive.weak_bg_fill = tm().card2;
         v.widgets.inactive.bg_fill = tm().card2;
         v.widgets.inactive.corner_radius = CornerRadius::same(20);
@@ -466,8 +482,22 @@ fn icon_button(ui: &mut Ui, size: f32, draw: impl FnOnce(&egui::Painter, Pos2, f
 
 fn chip(ui: &mut Ui, text: &str, on: bool) -> egui::Response {
     let fill = if on { tm().accent } else { tm().card2 };
-    let col = if on { tm().bg } else { tm().text };
-    ui.add(egui::Button::new(RichText::new(text).color(col).size(15.0)).fill(fill).corner_radius(18).min_size(vec2(0.0, 36.0)))
+    let col = if on { tm().on_accent } else { tm().text };
+    ui.add(egui::Button::new(RichText::new(text).color(col).size(15.0)).fill(fill).corner_radius(18).min_size(vec2(0.0, 48.0)))
+}
+
+// Kuyruk ve liste ayrıntısında çalma ile kaldırma alanları arasında 8 birim bırak.
+fn sarki_satiri(ui: &mut Ui, i: usize) -> (Rect, egui::Response, egui::Response) {
+    let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 56.0), Sense::hover());
+    let play = Rect::from_min_max(r.min, pos2(r.right() - 56.0, r.bottom()));
+    let resp = ui.interact(play, ui.scope_id().with(("cal", i)), Sense::click());
+    let xr = Rect::from_center_size(pos2(r.right() - 24.0, r.center().y), vec2(48.0, 48.0));
+    let xresp = ui.interact(xr, ui.scope_id().with(("cikar", i)), Sense::click());
+    if xresp.is_pointer_button_down_on() {
+        ui.painter().circle_filled(xr.center(), 24.0, PINK.linear_multiply(0.2));
+    }
+    ui.painter().text(xr.center(), Align2::CENTER_CENTER, "✕", FontId::proportional(16.0), tm().dim);
+    (play, resp, xresp)
 }
 
 fn card<R>(ui: &mut Ui, add: impl FnOnce(&mut Ui) -> R) -> R {
@@ -518,7 +548,7 @@ impl eframe::App for App {
         }
         let (inset_top, inset_bottom) = self.insets;
         // açık temada durum çubuğu simgeleri beyaz kalır: üst şeridi koyu vurgu rengiyle boya
-        let strip = if tm().light { lerp_color(tm().accent, Color32::BLACK, 0.35) } else { tm().bg };
+        let strip = if tm().light { tm().accent_text } else { tm().bg };
         egui::Panel::top("ust_bosluk").exact_size(inset_top).frame(Frame::new().fill(strip)).show_separator_line(false).show(ui, |_| {});
 
         // izin
@@ -535,7 +565,13 @@ impl eframe::App for App {
 
         // geri tuşu
         if ctx.input(|i| i.key_pressed(Key::BrowserBack) || i.key_pressed(Key::Escape)) {
-            if self.tab != Tab::Kitaplik {
+            if self.sheet.take().is_some() {
+                self.sheet_mode = SheetMode::Ana;
+            } else if self.tab == Tab::Kitaplik && matches!(self.lib_view, LibView::Liste(_)) {
+                self.lib_view = LibView::Listeler;
+            } else if !self.search.is_empty() {
+                self.search.clear();
+            } else if self.tab != Tab::Kitaplik {
                 self.tab = Tab::Kitaplik;
             } else {
                 self.core.save_state();
@@ -586,7 +622,7 @@ impl App {
             for (tab, name) in [(Tab::Kitaplik, "Kitaplık"), (Tab::Harita, "Ses Haritası"), (Tab::Caliyor, "Çalıyor")] {
                 let (rect, resp) = ui.allocate_exact_size(vec2(w, 56.0), Sense::click());
                 let on = self.tab == tab;
-                let col = if on { tm().accent } else { tm().dim };
+                let col = if on { tm().accent_text } else { tm().dim };
                 let p = ui.painter();
                 if on {
                     p.rect_filled(Rect::from_center_size(rect.center() - vec2(0.0, 9.0), vec2(58.0, 30.0)), CornerRadius::same(15), tm().accent.linear_multiply(0.18));
@@ -640,7 +676,6 @@ impl App {
         // ilerleme
         let bar = Rect::from_min_size(pos2(full.left() + 16.0, full.bottom() - 4.0), vec2((full.width() - 32.0) * frac, 2.5));
         p.rect_filled(bar, CornerRadius::same(1), tm().accent);
-        let resp = ui.interact(full, ui.scope_id().with("mini"), Sense::click());
         // küçük canlı spektrum
         let sq = Rect::from_min_size(full.left_top() + vec2(10.0, 10.0), vec2(48.0, 48.0));
         p.rect_filled(sq, CornerRadius::same(12), tm().bg);
@@ -655,7 +690,7 @@ impl App {
             p.line_segment([pos2(x, sq.center().y + h / 2.0), pos2(x, sq.center().y - h / 2.0)], Stroke::new(3.0, tempo_color(k as f32 / 5.0)));
         }
         }
-        let tw = full.width() - 48.0 - 130.0;
+        let tw = full.width() - 196.0;
         let g1 = text_one_line(ui, &title, 16.0, tm().text, tw, true);
         let g2 = text_one_line(ui, if artist.is_empty() { "Bilinmeyen sanatçı" } else { &artist }, 13.5, tm().dim, tw, false);
         p.galley(pos2(sq.right() + 12.0, full.top() + 14.0), g1, tm().text);
@@ -663,13 +698,21 @@ impl App {
         // butonlar
         let pc = pos2(full.right() - 92.0, full.center().y - 1.0);
         let nc = pos2(full.right() - 36.0, full.center().y - 1.0);
-        let pr = ui.interact(Rect::from_center_size(pc, vec2(52.0, 52.0)), ui.scope_id().with("mini_play"), Sense::click());
+        let play_rect = Rect::from_center_size(pc, vec2(52.0, 52.0));
+        let open_rect = Rect::from_min_max(full.min, pos2(play_rect.left(), full.bottom()));
+        let resp = ui.interact(open_rect, ui.scope_id().with("mini"), Sense::click());
+        let pr = ui.interact(play_rect, ui.scope_id().with("mini_play"), Sense::click());
         let nr = ui.interact(Rect::from_center_size(nc, vec2(52.0, 52.0)), ui.scope_id().with("mini_next"), Sense::click());
         p.circle_filled(pc, 22.0, tm().accent);
+        for (c, pressed) in [(pc, pr.is_pointer_button_down_on()), (nc, nr.is_pointer_button_down_on())] {
+            if pressed {
+                p.circle_filled(c, 26.0, Color32::WHITE.linear_multiply(0.18));
+            }
+        }
         if playing {
-            paint_pause(&p, pc, 15.0, tm().bg);
+            paint_pause(&p, pc, 15.0, tm().on_accent);
         } else {
-            paint_play(&p, pc + vec2(1.5, 0.0), 15.0, tm().bg);
+            paint_play(&p, pc + vec2(1.5, 0.0), 15.0, tm().on_accent);
         }
         paint_skip(&p, nc, 15.0, tm().text, true);
         if pr.clicked() {
@@ -700,7 +743,7 @@ impl App {
         self.refresh_view();
         let (sd, stot, scanning) = *self.core.scan.lock().unwrap();
         let (ad, atot) = *self.core.analysis.lock().unwrap();
-        ui.horizontal(|ui| {
+        ui.horizontal_wrapped(|ui| {
             ui.heading("Kitaplık");
             ui.add_space(6.0);
             if chip(ui, "Şarkılar", self.lib_view == LibView::Sarkilar).clicked() {
@@ -709,29 +752,42 @@ impl App {
             if chip(ui, "Listeler", self.lib_view != LibView::Sarkilar).clicked() {
                 self.lib_view = LibView::Listeler;
             }
-            ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
-                let s = if scanning {
-                    if stot > 0 { format!("Taranıyor {sd}/{stot}") } else { "Taranıyor…".into() }
-                } else if atot > 0 && ad < atot {
-                    format!("Analiz {ad}/{atot}")
-                } else {
-                    format!("{} şarkı", self.view.len())
-                };
-                ui.label(RichText::new(s).color(tm().dim).size(13.0));
-            });
+            let s = if scanning {
+                if stot > 0 { format!("Taranıyor {sd}/{stot}") } else { "Taranıyor…".into() }
+            } else if atot > 0 && ad < atot {
+                format!("Analiz {ad}/{atot}")
+            } else {
+                format!("{} şarkı", self.view.len())
+            };
+            ui.label(RichText::new(s).color(tm().dim).size(13.0));
         });
+        if scanning {
+            let (bar, _) = ui.allocate_exact_size(vec2(ui.available_width(), 4.0), Sense::hover());
+            let (x, w) = if stot > 0 {
+                (bar.left(), bar.width() * (sd as f32 / stot as f32).clamp(0.0, 1.0))
+            } else {
+                // Toplam henüz bilinmiyorsa hareketli bir bölüm göster.
+                ui.ctx().request_repaint();
+                let t = (self.t0.elapsed().as_secs_f32() * 3.0).sin() * 0.5 + 0.5;
+                (bar.left() + bar.width() * 0.75 * t, bar.width() * 0.25)
+            };
+            ui.painter().rect_filled(bar, CornerRadius::same(2), tm().card2);
+            ui.painter().rect_filled(Rect::from_min_size(pos2(x, bar.top()), vec2(w, 4.0)), CornerRadius::same(2), tm().accent);
+        }
         ui.add_space(2.0);
         if self.lib_view != LibView::Sarkilar {
             self.playlists_view(ui);
             return;
         }
-        ui.add(
+        if ui.add(
             egui::TextEdit::singleline(&mut self.search)
                 .hint_text("Ara: şarkı, sanatçı, albüm, klasör")
                 .desired_width(f32::INFINITY)
                 .margin(Margin::symmetric(14, 10))
                 .background_color(tm().card2),
-        );
+        ).changed() {
+            self.refresh_view();
+        }
         ui.add_space(2.0);
         egui::ScrollArea::horizontal().id_salt("siralama").scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden).show(ui, |ui| {
             ui.horizontal(|ui| {
@@ -749,6 +805,9 @@ impl App {
             let actions = [("Akış", "benzer sesle sonsuz"), ("Hızlı Tur", "15 sn'lik tadımlar"), ("Karıştır", "rastgele")];
             for (i, (a, sub)) in actions.iter().enumerate() {
                 let ui = &mut cols[i];
+                if self.view.is_empty() {
+                    ui.disable();
+                }
                 let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 58.0), Sense::click());
                 let col = [tm().accent, AMBER, PURPLE][i];
                 let fill = if resp.is_pointer_button_down_on() { tm().card2 } else { tm().card };
@@ -781,6 +840,13 @@ impl App {
         if self.view.is_empty() {
             ui.add_space(30.0);
             ui.vertical_centered(|ui| {
+                if !self.search.is_empty() {
+                    ui.label(RichText::new("Aramanla eşleşen şarkı bulunamadı").color(tm().dim));
+                    if chip(ui, "Aramayı temizle", true).clicked() {
+                        self.search.clear();
+                    }
+                    return;
+                }
                 let msg = if scanning {
                     "Müziklerin aranıyor…"
                 } else if self.sort == Sort::Favori {
@@ -827,7 +893,7 @@ impl App {
                 let s = stats.get(p);
                 let right_w = 64.0;
                 let tw = rect.width() - 34.0 - right_w;
-                let g1 = text_one_line(ui, &t.title, 16.0, if is_cur { tm().accent } else { tm().text }, tw, is_cur);
+                let g1 = text_one_line(ui, &t.title, 16.0, if is_cur { tm().accent_text } else { tm().text }, tw, is_cur);
                 let sub = if t.artist.is_empty() { t.folder().to_string() } else { t.artist.clone() };
                 let g2 = text_one_line(ui, &sub, 13.5, tm().dim, tw, false);
                 painter.galley(pos2(rect.left() + 32.0, rect.top() + 11.0), g1, tm().text);
@@ -835,7 +901,7 @@ impl App {
                 painter.text(pos2(rect.right() - 8.0, rect.top() + 20.0), Align2::RIGHT_CENTER, fmt_time(t.dur as f64), FontId::proportional(13.0), tm().dim);
                 if let Some(s) = s {
                     if s.fav {
-                        painter.text(pos2(rect.right() - 8.0, rect.top() + 42.0), Align2::RIGHT_CENTER, "♥", FontId::proportional(15.0), PINK);
+                        painter.text(pos2(rect.right() - 8.0, rect.top() + 42.0), Align2::RIGHT_CENTER, "♥", FontId::proportional(15.0), vurgu_yazisi(PINK, tm().light));
                     } else if s.plays > 0 {
                         painter.text(pos2(rect.right() - 8.0, rect.top() + 42.0), Align2::RIGHT_CENTER, format!("{}×", s.plays), FontId::proportional(12.0), tm().dim.linear_multiply(0.7));
                     }
@@ -1069,7 +1135,7 @@ impl App {
             // favori kalbi (sağ üst)
             let hc = rect.right_top() + vec2(-26.0, 26.0);
             let hr = ui.interact(Rect::from_center_size(hc, vec2(52.0, 52.0)), ui.scope_id().with("kalp"), Sense::click());
-            ui.painter().text(hc, Align2::CENTER_CENTER, if is_fav { "♥" } else { "♡" }, FontId::proportional(28.0), if is_fav { PINK } else { tm().dim });
+            ui.painter().text(hc, Align2::CENTER_CENTER, if is_fav { "♥" } else { "♡" }, FontId::proportional(28.0), if is_fav { vurgu_yazisi(PINK, tm().light) } else { tm().dim });
             if hr.clicked() && !path.is_empty() {
                 let on = self.core.toggle_fav(&path);
                 self.core.ctrl.lock().unwrap().toast(if on { "Favorilere eklendi" } else { "Favorilerden çıkarıldı" });
@@ -1100,7 +1166,7 @@ impl App {
             // ---- arama çubuğu (nakarat işaretli)
             let dur = st.dur().max(0.001);
             let pos = self.seek_drag.map(|f| f as f64 * dur).unwrap_or(st.pos());
-            let (srect, sresp) = ui.allocate_exact_size(vec2(ui.available_width(), 34.0), Sense::click_and_drag());
+            let (srect, sresp) = ui.allocate_exact_size(vec2(ui.available_width(), 48.0), Sense::click_and_drag());
             let p = ui.painter();
             let line = Rect::from_center_size(srect.center(), vec2(srect.width() - 16.0, 5.0));
             p.rect_filled(line, CornerRadius::same(3), tm().card2);
@@ -1147,8 +1213,8 @@ impl App {
             // mod simgesi + adı
             let mcol = match mode {
                 Mode::Sirali => tm().dim,
-                Mode::Karisik => PURPLE,
-                Mode::Akis => tm().accent,
+                Mode::Karisik => vurgu_yazisi(PURPLE, tm().light),
+                Mode::Akis => tm().accent_text,
             };
             match mode {
                 Mode::Sirali => {
@@ -1170,13 +1236,13 @@ impl App {
             paint_skip(p, pos2(xs[1], cy), 20.0, tm().text, false);
             p.circle_filled(pos2(xs[2], cy), 34.0, tm().accent);
             if playing {
-                paint_pause(p, pos2(xs[2], cy), 22.0, tm().bg);
+                paint_pause(p, pos2(xs[2], cy), 22.0, tm().on_accent);
             } else {
-                paint_play(p, pos2(xs[2] + 2.0, cy), 22.0, tm().bg);
+                paint_play(p, pos2(xs[2] + 2.0, cy), 22.0, tm().on_accent);
             }
             paint_skip(p, pos2(xs[3], cy), 20.0, tm().text, true);
             // tekrar simgesi: yuvarlak dikdörtgen döngü + ok, "1" rozeti
-            let rcol = if repeat == Tekrar::Kapali { tm().dim } else { tm().accent };
+            let rcol = if repeat == Tekrar::Kapali { tm().dim } else { tm().accent_text };
             let rc = pos2(xs[4], cy - 4.0);
             let rr = Rect::from_center_size(rc, vec2(24.0, 15.0));
             p.rect_stroke(rr, CornerRadius::same(6), Stroke::new(2.2, rcol), egui::StrokeKind::Middle);
@@ -1223,9 +1289,9 @@ impl App {
             // ---- Hızlı Tur şeridi
             if skim {
                 card(ui, |ui| {
-                    ui.label(RichText::new("Hızlı Tur").color(AMBER).size(16.0).family(FontFamily::Name("kalin".into())));
+                    ui.label(RichText::new("Hızlı Tur").color(vurgu_yazisi(AMBER, tm().light)).size(16.0).family(FontFamily::Name("kalin".into())));
                     ui.label(RichText::new("Her şarkının en canlı 15 saniyesini dinliyorsun.").color(tm().dim).size(13.5));
-                    ui.horizontal(|ui| {
+                    ui.horizontal_wrapped(|ui| {
                         if chip(ui, "Tamamını dinle", true).clicked() {
                             self.core.stop_skim_keep_playing();
                         }
@@ -1256,7 +1322,7 @@ impl App {
                     ui.label(RichText::new("Uyku yolculuğu").size(16.0).family(FontFamily::Name("kalin".into())));
                     if left > 0 {
                         ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
-                            ui.label(RichText::new(fmt_time(left as f64 / 1000.0)).color(AMBER));
+                            ui.label(RichText::new(fmt_time(left as f64 / 1000.0)).color(vurgu_yazisi(AMBER, tm().light)));
                         });
                     }
                 });
@@ -1281,6 +1347,8 @@ impl App {
                 let mut x = xfade;
                 ui.horizontal(|ui| {
                     ui.label(RichText::new("Çapraz geçiş").color(tm().dim).size(14.0));
+                    // değer kutusu (~64) sığsın: kart ekrandan taşmasın
+                    ui.spacing_mut().slider_width = (ui.available_width() - 72.0).max(80.0);
                     if ui.add(egui::Slider::new(&mut x, 0.0..=12.0).step_by(0.5).suffix(" sn")).changed() {
                         self.core.set_xfade(x);
                     }
@@ -1293,6 +1361,7 @@ impl App {
                 let mut v = st.volume();
                 ui.horizontal(|ui| {
                     ui.label(RichText::new("Uygulama sesi").color(tm().dim).size(14.0));
+                    ui.spacing_mut().slider_width = (ui.available_width() - 8.0).max(80.0);
                     if ui.add(egui::Slider::new(&mut v, 0.0..=1.0).show_value(false)).changed() {
                         st.set_volume(v);
                     }
@@ -1320,7 +1389,7 @@ impl App {
                             if ui.add(egui::Slider::new(&mut g[i], -10.0..=10.0).vertical().step_by(0.5).show_value(false)).changed() {
                                 changed = true;
                             }
-                            ui.label(RichText::new(format!("{:+.0}", g[i])).size(12.0).color(if g[i].abs() > 0.1 { tm().accent } else { tm().dim }));
+                            ui.label(RichText::new(format!("{:+.0}", g[i])).size(12.0).color(if g[i].abs() > 0.1 { tm().accent_text } else { tm().dim }));
                             ui.label(RichText::new(*lbl).size(11.5).color(tm().dim));
                         });
                     }
@@ -1356,18 +1425,14 @@ impl App {
                 }
                 for (i, q) in upcoming {
                     let Some(t) = lib.get(q) else { continue };
-                    let w = ui.available_width();
-                    let (r, resp) = ui.allocate_exact_size(vec2(w, 44.0), Sense::click());
+                    let (r, resp, xresp) = sarki_satiri(ui, i);
                     if resp.is_pointer_button_down_on() {
                         ui.painter().rect_filled(r, CornerRadius::same(10), tm().card2);
                     }
-                    let g1 = text_one_line(ui, &t.title, 14.5, tm().text, w - 56.0, false);
-                    let g2 = text_one_line(ui, if t.artist.is_empty() { t.folder() } else { &t.artist }, 12.0, tm().dim, w - 56.0, false);
-                    ui.painter().galley(r.left_top() + vec2(6.0, 4.0), g1, tm().text);
-                    ui.painter().galley(r.left_top() + vec2(6.0, 24.0), g2, tm().dim);
-                    let xr = Rect::from_center_size(pos2(r.right() - 20.0, r.center().y), vec2(40.0, 40.0));
-                    let xresp = ui.interact(xr, ui.scope_id().with(("cikar", i)), Sense::click());
-                    ui.painter().text(xr.center(), Align2::CENTER_CENTER, "✕", FontId::proportional(16.0), tm().dim);
+                    let g1 = text_one_line(ui, &t.title, 14.5, tm().text, r.width() - 6.0, false);
+                    let g2 = text_one_line(ui, if t.artist.is_empty() { t.folder() } else { &t.artist }, 12.0, tm().dim, r.width() - 6.0, false);
+                    ui.painter().galley(r.left_top() + vec2(6.0, 10.0), g1, tm().text);
+                    ui.painter().galley(r.left_top() + vec2(6.0, 30.0), g2, tm().dim);
                     if xresp.clicked() {
                         remove = Some(i);
                     } else if resp.clicked() {
@@ -1402,7 +1467,7 @@ impl App {
                 ui.add_space(4.0);
                 ui.horizontal_wrapped(|ui| {
                     for (i, (name, col)) in VURGULAR.iter().enumerate() {
-                        let (r, resp) = ui.allocate_exact_size(vec2(46.0, 46.0), Sense::click());
+                        let (r, resp) = ui.allocate_exact_size(vec2(48.0, 48.0), Sense::click());
                         ui.painter().circle_filled(r.center(), 16.0, *col);
                         if vurgu as usize == i {
                             ui.painter().circle_stroke(r.center(), 20.0, Stroke::new(2.5, tm().text));
@@ -1467,18 +1532,14 @@ impl App {
                     for i in range {
                         let p = &items[i];
                         let (title, sub) = lib.get(p).map(|t| (t.title.clone(), t.artist.clone())).unwrap_or_else(|| (p.rsplit('/').next().unwrap_or("?").to_string(), "dosya bulunamadı".into()));
-                        let w = ui.available_width();
-                        let (r, resp) = ui.allocate_exact_size(vec2(w, 56.0), Sense::click());
+                        let (r, resp, xresp) = sarki_satiri(ui, i);
                         if resp.is_pointer_button_down_on() {
                             ui.painter().rect_filled(r.shrink2(vec2(0.0, 2.0)), CornerRadius::same(12), tm().card);
                         }
-                        let g1 = text_one_line(ui, &title, 15.5, tm().text, w - 60.0, false);
-                        let g2 = text_one_line(ui, &sub, 12.5, tm().dim, w - 60.0, false);
+                        let g1 = text_one_line(ui, &title, 15.5, tm().text, r.width() - 8.0, false);
+                        let g2 = text_one_line(ui, &sub, 12.5, tm().dim, r.width() - 8.0, false);
                         ui.painter().galley(r.left_top() + vec2(8.0, 8.0), g1, tm().text);
                         ui.painter().galley(r.left_top() + vec2(8.0, 31.0), g2, tm().dim);
-                        let xr = Rect::from_center_size(pos2(r.right() - 22.0, r.center().y), vec2(44.0, 44.0));
-                        let xresp = ui.interact(xr, ui.scope_id().with(("lsil", i)), Sense::click());
-                        ui.painter().text(xr.center(), Align2::CENTER_CENTER, "✕", FontId::proportional(16.0), tm().dim);
                         if xresp.clicked() {
                             remove = Some(i);
                         } else if resp.clicked() {
@@ -1497,7 +1558,7 @@ impl App {
                 }
             }
             _ => {
-                ui.horizontal(|ui| {
+                ui.horizontal_wrapped(|ui| {
                     if chip(ui, "+ Yeni liste", true).clicked() {
                         self.input.clear();
                         self.sheet = Some(String::new());
@@ -1741,7 +1802,7 @@ impl App {
                     .inner_margin(Margin::symmetric(16, 10))
                     .show(ui, |ui| {
                         ui.set_max_width(ctx.content_rect().width() - 60.0);
-                        ui.label(RichText::new(m).color(tm().text.linear_multiply(alpha)).size(14.5));
+                        ui.label(RichText::new(m).color(Color32::WHITE.linear_multiply(alpha)).size(14.5));
                     });
             });
         }

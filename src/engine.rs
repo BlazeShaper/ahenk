@@ -575,6 +575,8 @@ struct Mixer {
     cur: Option<Source>,
     next_spec: Option<Spec>,
     next_src: Option<Source>,
+    /// sıradaki açılamadı (Failed gönderildi, çekirdek zaten ilerletecek)
+    next_failed: bool,
     xfade: f32,
     xfade_len: f64,
     xfade_pos: f64,
@@ -597,6 +599,7 @@ impl Mixer {
             cur: None,
             next_spec: None,
             next_src: None,
+            next_failed: false,
             xfade: 4.0,
             xfade_len: 0.0,
             xfade_pos: 0.0,
@@ -636,6 +639,9 @@ impl Mixer {
         match c {
             Cmd::Load(spec, autoplay) => {
                 self.next_src = None;
+                // eski sıradaki yeni parçaya karışmasın; yenisi Started → SetNext ile gelir
+                self.next_spec = None;
+                self.next_failed = false;
                 self.xfade_len = 0.0;
                 self.flush();
                 match Source::open(&spec) {
@@ -707,9 +713,10 @@ impl Mixer {
     }
 
     fn finish_crossfade(&mut self) {
+        // next_spec burada silinmez: open_next onu zaten aldı; şu an dolu ise çekirdeğin
+        // geçiş sırasında (Started olayına yanıt olarak) gönderdiği YENİ sıradakidir.
         if let Some(n) = self.next_src.take() {
             self.cur = Some(n);
-            self.next_spec = None;
         }
         self.xfade_len = 0.0;
     }
@@ -791,6 +798,7 @@ impl Mixer {
         match Source::open(&spec) {
             Ok(s) => Some(s),
             Err(e) => {
+                self.next_failed = true;
                 let _ = self.ev.send(Event::Failed(spec.path, e));
                 None
             }
@@ -846,6 +854,7 @@ impl Mixer {
             }
         } else if got < n {
             // gapless: parça bitti, sıradakine bağlan
+            let had_next = self.next_spec.is_some() || std::mem::take(&mut self.next_failed);
             match self.open_next() {
                 Some(s) => {
                     self.start_source(s);
@@ -859,7 +868,10 @@ impl Mixer {
                     self.st.loaded.store(false, Relaxed);
                     self.set_paused(true);
                     self.st.pos_ms.store(0, Relaxed);
-                    let _ = self.ev.send(Event::QueueEnded);
+                    // sıradaki açılamadıysa Failed olayı zaten bir sonrakine geçirir
+                    if !had_next {
+                        let _ = self.ev.send(Event::QueueEnded);
+                    }
                 }
             }
         }

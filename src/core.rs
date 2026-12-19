@@ -5,7 +5,7 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicU64, Ordering::*};
+use std::sync::atomic::{AtomicU32, AtomicU64, Ordering::*};
 use std::sync::mpsc::{channel, Receiver};
 use std::sync::{Arc, Mutex, OnceLock, RwLock};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -166,6 +166,8 @@ pub struct Core {
 }
 
 static CORE: OnceLock<Arc<Core>> = OnceLock::new();
+/// art arda açılamayan parça sayısı (Failed → next döngüsünü sınırlar)
+static FAILS: AtomicU32 = AtomicU32::new(0);
 
 pub fn now_secs() -> u64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0)
@@ -1031,6 +1033,7 @@ impl Core {
         }
         match ev {
             Event::Started(path) => {
+                FAILS.store(0, Relaxed);
                 let mut ctrl = self.ctrl.lock().unwrap();
                 if ctrl.current() != Some(&path) {
                     if ctrl.queue.get(ctrl.pos + 1) == Some(&path) {
@@ -1057,7 +1060,13 @@ impl Core {
                 log::warn!("çalınamadı: {path}: {e}");
                 let name = std::path::Path::new(&path).file_name().map(|s| s.to_string_lossy().to_string()).unwrap_or_default();
                 self.ctrl.lock().unwrap().toast(format!("Çalınamadı: {name}"));
-                // bir sonrakine geç
+                // bir sonrakine geç (hepsi açılamıyorsa sonsuza dek deneme)
+                let n = FAILS.fetch_add(1, Relaxed) + 1;
+                let limit = self.ctrl.lock().unwrap().queue.len().clamp(1, 20) as u32;
+                if n > limit {
+                    self.ctrl.lock().unwrap().toast("Şarkılar çalınamıyor; çalma durduruldu");
+                    return;
+                }
                 std::thread::sleep(Duration::from_millis(200));
                 self.next();
             }
@@ -1067,7 +1076,37 @@ impl Core {
                     ctrl.skim = false;
                     ctrl.toast("Hızlı Tur bitti");
                     self.engine.send(Cmd::Crossfade(ctrl.xfade));
+                    return;
                 }
+                // Güvenlik ağı: motor sıradakini kaçırdıysa ama devam edilmesi gerekiyorsa
+                // (tek şarkı tekrarı, Akış, tümünü tekrarla ya da kuyrukta parça varsa) sür.
+                // bu arada kullanıcı yeni bir parça açtıysa (eski olay) dokunma
+                if self.status().loaded.load(Relaxed) {
+                    return;
+                }
+                let devam = ctrl.repeat == Tekrar::Tek || ctrl.mode == Mode::Akis || ctrl.repeat.wraps() || ctrl.pos + 1 < ctrl.queue.len();
+                if !devam || ctrl.queue.is_empty() {
+                    return;
+                }
+                log::warn!("kuyruk erken bitti; çalmaya devam ediliyor");
+                if ctrl.repeat != Tekrar::Tek {
+                    match self.compute_next(&mut ctrl) {
+                        Some(n) => {
+                            if ctrl.queue.get(ctrl.pos + 1) == Some(&n) {
+                                ctrl.pos += 1;
+                            } else if let Some(i) = ctrl.queue.iter().position(|x| *x == n).filter(|_| ctrl.mode != Mode::Akis) {
+                                ctrl.pos = i;
+                            } else {
+                                let at = (ctrl.pos + 1).min(ctrl.queue.len());
+                                ctrl.queue.truncate(at);
+                                ctrl.queue.push(n);
+                                ctrl.pos = ctrl.queue.len() - 1;
+                            }
+                        }
+                        None => return,
+                    }
+                }
+                self.load_current(&mut ctrl, true);
             }
             Event::SleepDone => {
                 self.ctrl.lock().unwrap().toast("İyi uykular 🌙");

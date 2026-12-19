@@ -20,6 +20,7 @@ static SESSION: Mutex<Option<Global<JObject<'static>>>> = Mutex::new(None);
 static FOCUS_REQ: Mutex<Option<Global<JObject<'static>>>> = Mutex::new(None);
 
 const CHANNEL: &str = "ahenk_calma";
+const MEDIA_BUTTON: &str = "android.intent.action.MEDIA_BUTTON";
 const IC_BILDIRIM: i32 = 0x7f01_0001;
 const IC_PLAY: i32 = 0x0108_0024;
 const IC_PAUSE: i32 = 0x0108_0023;
@@ -139,6 +140,7 @@ extern "system" fn native_komut(_env: *mut jni::sys::JNIEnv, _cls: jclass, svc: 
             }
         }
         let mut action = None;
+        let mut key = None;
         if !intent.is_null() {
             let it = unsafe { JObject::from_raw(env, intent) };
             let a = env.call_method(&it, jni_str!("getAction"), jni_sig!("()Ljava/lang/String;"), &[])?.l()?;
@@ -146,11 +148,39 @@ extern "system" fn native_komut(_env: *mut jni::sys::JNIEnv, _cls: jclass, svc: 
                 let s: JString = unsafe { JString::from_raw(env, a.into_raw()) };
                 action = Some(s.try_to_string(env)?);
             }
+            if action.as_deref() == Some(MEDIA_BUTTON) {
+                let k = env.new_string("android.intent.extra.KEY_EVENT")?;
+                let ev = env
+                    .call_method(&it, jni_str!("getParcelableExtra"), jni_sig!("(Ljava/lang/String;)Landroid/os/Parcelable;"), &[(&k).into()])?
+                    .l()?;
+                if !ev.is_null() {
+                    let code = env.call_method(&ev, jni_str!("getKeyCode"), jni_sig!("()I"), &[])?.i()?;
+                    let act = env.call_method(&ev, jni_str!("getAction"), jni_sig!("()I"), &[])?.i()?;
+                    let rep = env.call_method(&ev, jni_str!("getRepeatCount"), jni_sig!("()I"), &[])?.i()?;
+                    key = Some((code, act, rep));
+                }
+            }
+            std::mem::forget(it);
         }
-        Ok(action)
+        Ok((action, key))
     })
-    .flatten();
+    .unwrap_or((None, None));
+    let (action, key) = action;
     if let Some(c) = crate::core::try_core() {
+        // yedek medya düğmesi alıcısı: yalnızca ilk basış (ACTION_DOWN, tekrar yok)
+        if let Some((code, 0, 0)) = key {
+            log::info!("medya düğmesi (yedek alıcı): {code}");
+            let playing = c.status().playing.load(Relaxed);
+            match code {
+                // HEADSETHOOK, PLAY_PAUSE
+                79 | 85 => c.media_control(if playing { 2 } else { 1 }, 0),
+                126 => c.media_control(1, 0),
+                127 | 86 => c.media_control(2, 0),
+                87 => c.next(),
+                88 => c.prev(),
+                _ => {}
+            }
+        }
         match action.as_deref() {
             Some("ahenk.OYNAT") => c.toggle(),
             Some("ahenk.SONRAKI") => c.next(),
@@ -287,10 +317,12 @@ fn ensure_session(env: &mut Env<'_>, svc: &JObject<'_>) -> jni::errors::Result<(
     let cbc = CB_CLASS.lock().unwrap();
     let Some(cbc) = cbc.as_ref() else { return Ok(()) };
     let tag = env.new_string("Ahenk")?;
+    // oturum süreç boyunca yaşar: durdurulan servisi değil uygulama bağlamını tutsun
+    let app = env.call_method(svc, jni_str!("getApplicationContext"), jni_sig!("()Landroid/content/Context;"), &[])?.l()?;
     let ms = env.new_object(
         jni_str!("android/media/session/MediaSession"),
         jni_sig!("(Landroid/content/Context;Ljava/lang/String;)V"),
-        &[svc.into(), (&tag).into()],
+        &[(&app).into(), (&tag).into()],
     )?;
     let cls_obj: &JObject = cbc.as_obj();
     let local = env.new_local_ref(cls_obj)?.into_raw();
@@ -306,6 +338,27 @@ fn ensure_session(env: &mut Env<'_>, svc: &JObject<'_>) -> jni::errors::Result<(
         jni_sig!("(Landroid/media/session/MediaSession$Callback;Landroid/os/Handler;)V"),
         &[(&cb).into(), (&handler).into()],
     )?;
+    // Yedek medya düğmesi alıcısı: oturum "medya düğmesi oturumu" olmaktan çıktığında
+    // (uzun duraklatma, servis kapanması, ses yolu değişimi) kulaklığın Oynat'ı yine bize gelsin.
+    if let Some(cls) = CLASS.lock().unwrap().as_ref() {
+        let intent = env.new_object(
+            jni_str!("android/content/Intent"),
+            jni_sig!("(Landroid/content/Context;Ljava/lang/Class;)V"),
+            &[svc.into(), JValue::Object(cls.as_obj())],
+        )?;
+        let a = env.new_string(MEDIA_BUTTON)?;
+        env.call_method(&intent, jni_str!("setAction"), jni_sig!("(Ljava/lang/String;)Landroid/content/Intent;"), &[(&a).into()])?;
+        // FLAG_MUTABLE (sistem KeyEvent ekler) | FLAG_UPDATE_CURRENT
+        let pi = env
+            .call_static_method(
+                jni_str!("android/app/PendingIntent"),
+                jni_str!("getForegroundService"),
+                jni_sig!("(Landroid/content/Context;ILandroid/content/Intent;I)Landroid/app/PendingIntent;"),
+                &[svc.into(), JValue::Int(9), (&intent).into(), JValue::Int(0x0200_0000 | 0x0800_0000)],
+            )?
+            .l()?;
+        env.call_method(&ms, jni_str!("setMediaButtonReceiver"), jni_sig!("(Landroid/app/PendingIntent;)V"), &[(&pi).into()])?;
+    }
     env.call_method(&ms, jni_str!("setActive"), jni_sig!("(Z)V"), &[JValue::Bool(true)])?;
     let g = env.new_global_ref(&ms)?;
     *SESSION.lock().unwrap() = Some(g);
@@ -402,13 +455,13 @@ pub fn stop() {
     if let Some(s) = svc {
         run("servis durdur", |env| {
             let _ = abandon_focus(env, s.as_obj());
-            if let Some(ses) = SESSION.lock().unwrap().take() {
-                env.call_method(ses.as_obj(), jni_str!("release"), jni_sig!("()V"), &[])?;
-            }
+            // Medya oturumu bilerek serbest bırakılmaz: süreç yaşadıkça kulaklık/Bluetooth
+            // "Oynat" düğmesi bu oturuma gelmeye devam etsin (yoksa başka uygulamaya gider).
             env.call_method(s.as_obj(), jni_str!("stopForeground"), jni_sig!("(I)V"), &[JValue::Int(1)])?;
             env.call_method(s.as_obj(), jni_str!("stopSelf"), jni_sig!("()V"), &[])?;
             Ok(())
         });
+        update_state(false, 0);
     }
 }
 
