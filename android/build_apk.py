@@ -7,7 +7,8 @@ Ahenk APK paketleyici — Android SDK (aapt2/zipalign/apksigner) olmadan APK ür
   * hizalı ZIP (resources.arsc 4 bayta hizalı, sıkıştırmasız)
   * APK Signature Scheme v2 imzası (RSA-2048 / SHA-256)
 
-Kullanım: build_apk.py <libahenk.so> <icon.png> <çıktı.apk>
+Kullanım: build_apk.py <libahenk.so> <çıktı.apk>
+  (ikon android/ klasöründen: ikon.xml adaptif ikon + ikon_on.png / ikon_arka.png katmanları)
 """
 import hashlib, os, struct, sys, zlib, datetime
 import xml.etree.ElementTree as ET
@@ -74,8 +75,8 @@ def typed_value(name, raw):
         return T_HEX, v
     if name in ENUMS:
         return T_DEC, ENUMS[name][raw] & 0xFFFFFFFF
-    if raw == "@drawable/icon":
-        return T_REF, ICON_RES_ID
+    if raw.startswith("@drawable/"):
+        return T_REF, ICON_RES_ID + DRAWABLES.index(raw.split("/", 1)[1])
     if raw == "@xml/automotive_app_desc":
         return T_REF, XML_ID
     if raw == "@style/AhenkTema":
@@ -143,9 +144,13 @@ def build_axml(path):
     return struct.pack("<HHI", 0x0003, 8, 8 + len(body)) + body
 
 # ---------------------------------------------------------------- ARSC
-DRAWABLES = ["icon", "ic_bildirim"]  # 0x7f010000, 0x7f010001
+# (ad, APK içindeki dosya) — sıra = kimlik: 0x7f010000, 0x7f010001, ...
+# "icon" adaptif ikondur (minSdk 28 ≥ 26): zemin + ön plan katmanı, başlatıcı şekle kırpar.
+DRAWABLE_FILES = [("icon", "res/drawable/icon.xml"), ("ic_bildirim", "res/drawable/ic_bildirim.png"),
+                  ("ikon_on", "res/drawable/ikon_on.png"), ("ikon_arka", "res/drawable/ikon_arka.png")]
+DRAWABLES = [d for d, _ in DRAWABLE_FILES]
 STYLE_ID = 0x7F020000  # @style/AhenkTema
-BG = 0xFF0F0C17
+BG = 0xFF0C0E0C
 T_COLOR = 0x1C
 THEME_PARENT = 0x0103022E  # Theme.Material.NoActionBar
 THEME_ITEMS = [  # (attr id, type, data)  — sıralı olmalı
@@ -178,7 +183,7 @@ XML_ID = 0x7F030000  # @xml/automotive_app_desc
 
 
 def build_arsc():
-    gpool = string_pool([f"res/drawable/{d}.png" for d in DRAWABLES] + ["res/xml/automotive_app_desc.xml"])
+    gpool = string_pool([f for _, f in DRAWABLE_FILES] + ["res/xml/automotive_app_desc.xml"])
     type_strings = string_pool(["drawable", "style", "xml"])
     keys = DRAWABLES + ["AhenkTema", "automotive_app_desc"]
     key_strings = string_pool(keys)
@@ -513,14 +518,16 @@ def sign_v2(body, cd, eocd):
 
 
 def main():
-    so, icon, out = sys.argv[1:4]
+    so, out = sys.argv[1], sys.argv[-1]  # eski çağrı biçimi (so, icon, out) de çalışır
     entries = [
         ("AndroidManifest.xml", build_axml(os.path.join(HERE, "AndroidManifest.xml")), True, 0),
         ("resources.arsc", build_arsc(), False, 4),
         ("classes.dex", build_dex(), True, 0),
         ("res/xml/automotive_app_desc.xml", build_axml(os.path.join(HERE, "automotive_app_desc.xml")), True, 0),
-        ("res/drawable/icon.png", open(icon, "rb").read(), False, 4),
+        ("res/drawable/icon.xml", build_axml(os.path.join(HERE, "ikon.xml")), True, 0),
         ("res/drawable/ic_bildirim.png", open(os.path.join(HERE, "ic_bildirim.png"), "rb").read(), False, 4),
+        ("res/drawable/ikon_on.png", open(os.path.join(HERE, "ikon_on.png"), "rb").read(), False, 4),
+        ("res/drawable/ikon_arka.png", open(os.path.join(HERE, "ikon_arka.png"), "rb").read(), False, 4),
         ("lib/arm64-v8a/libahenk.so", open(so, "rb").read(), True, 0),
     ]
     body, cd, eocd = build_zip(entries)

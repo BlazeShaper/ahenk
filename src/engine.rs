@@ -154,6 +154,8 @@ impl Engine {
 // ------------------------------------------------------------------ çıkış
 
 fn output_thread(st: Arc<Status>, cons: Arc<Mutex<Consumer<f32>>>, _ev: Sender<Event>) {
+    // akış kurulurken kulaklık/Bluetooth gibi harici çıkış var mıydı
+    let mut harici = crate::platform::has_external_output();
     loop {
         let failed = Arc::new(AtomicBool::new(false));
         let stream = match build_stream(&st, &cons, failed.clone()) {
@@ -167,18 +169,72 @@ fn output_thread(st: Arc<Status>, cons: Arc<Mutex<Consumer<f32>>>, _ev: Sender<E
         if let Err(e) = stream.play() {
             log::error!("play: {e}");
         }
+        // Duraklatılınca akışı gerçekten durdur: sessizlik çalan açık akış Android'e "hâlâ çalıyor"
+        // der; Bluetooth kulaklık (AVRCP) bu yüzden Oynat yerine tekrar Duraklat gönderiyordu.
+        let mut stream_paused = false;
+        let mut paused_at: Option<Instant> = None;
         while !failed.load(Relaxed) {
-            std::thread::sleep(Duration::from_millis(150));
+            let paused = st.paused.load(Relaxed);
+            if paused {
+                let since = *paused_at.get_or_insert_with(Instant::now);
+                // kısa bekleme: yumuşak kısılma (20 ms) bitsin, hızlı aç/kapa akışı yormasın
+                if !stream_paused && since.elapsed() > Duration::from_millis(1500) {
+                    match stream.pause() {
+                        Ok(()) => stream_paused = true,
+                        Err(e) => log::warn!("akış duraklatılamadı: {e}"),
+                    }
+                }
+            } else {
+                paused_at = None;
+                if stream_paused {
+                    stream_paused = false;
+                    if let Err(e) = stream.play() {
+                        // duraklatılmış akış (ekran kapalıyken ses yolu değişince) geri açılamadı: yeniden kur
+                        log::warn!("akış sürdürülemedi, yeniden kuruluyor: {e}");
+                        break;
+                    }
+                }
+            }
+            if stream_paused {
+                // geri çağrı çalışmıyor: tampon boşaltma isteklerini burada karşıla
+                serve_flush(&st, &cons);
+                std::thread::sleep(Duration::from_millis(10));
+            } else {
+                std::thread::sleep(Duration::from_millis(if paused { 30 } else { 150 }));
+            }
         }
         drop(stream);
-        // Kulaklık çıkarıldı / cihaz değişti: hoparlörden patlamasın diye duraklat.
-        if st.playing.load(Relaxed) {
-            st.paused.store(true, Relaxed);
-            st.playing.store(false, Relaxed);
-        }
-        st.device_lost.fetch_add(1, Relaxed);
         log::warn!("ses cihazı değişti, çıkış yeniden kuruluyor");
         std::thread::sleep(Duration::from_millis(300));
+        // Akış kesilmesi her zaman "kulaklık çıkarıldı" demek değil: Bluetooth kulaklık duraklatınca ses
+        // bağlantısını uykuya alır, Oynat'ta yeniden kurar ve Android eski akışı keser. Yalnızca harici
+        // çıkış gerçekten kaybolduysa (hoparlörden patlamasın diye) duraklat; yoksa kaldığı yerden sürsün.
+        let simdi = crate::platform::has_external_output();
+        let cikarildi = harici == Some(true) && simdi == Some(false);
+        if cikarildi && st.playing.load(Relaxed) {
+            st.paused.store(true, Relaxed);
+            st.playing.store(false, Relaxed);
+            log::info!("harici ses çıkışı ayrıldı: duraklatıldı");
+        }
+        if cikarildi {
+            st.device_lost.fetch_add(1, Relaxed);
+        }
+        harici = simdi.or(harici);
+    }
+}
+
+/// Akış durdurulmuşken çözücünün tampon boşaltma isteğini çıkış geri çağrısı yerine karşıla
+fn serve_flush(st: &Status, cons: &Mutex<Consumer<f32>>) {
+    let req = st.flush_req.load(Acquire);
+    if req == st.flush_ack.load(Relaxed) {
+        return;
+    }
+    if let Ok(mut c) = cons.try_lock() {
+        let n = c.slots();
+        if let Ok(chunk) = c.read_chunk(n) {
+            chunk.commit_all();
+        }
+        st.flush_ack.store(req, Release);
     }
 }
 

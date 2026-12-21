@@ -111,6 +111,53 @@ pub fn request_all_files_access() {
     });
 }
 
+/// Kulaklık / Bluetooth / USB gibi harici bir ses çıkışı bağlı mı (None: sorgulanamadı)
+pub fn has_external_output() -> Option<bool> {
+    // AudioDeviceInfo.TYPE_*: kablolu kulaklık 3/4, hat 5/6, BT SCO 7, BT A2DP 8, HDMI 9, USB 11/12/22,
+    // dock 13, aux 19, işitme cihazı 23, BLE 26/27/30
+    const HARICI: [i32; 16] = [3, 4, 5, 6, 7, 8, 9, 11, 12, 13, 19, 22, 23, 26, 27, 30];
+    with_activity(|env, act| {
+        let an = env.new_string("audio")?;
+        let am = env.call_method(act, jni_str!("getSystemService"), jni_sig!("(Ljava/lang/String;)Ljava/lang/Object;"), &[(&an).into()])?.l()?;
+        // GET_DEVICES_OUTPUTS = 2
+        let arr = env.call_method(&am, jni_str!("getDevices"), jni_sig!("(I)[Landroid/media/AudioDeviceInfo;"), &[JValue::Int(2)])?.l()?;
+        let arr = jni::objects::JObjectArray::<JObject>::cast_local(env, arr)?;
+        let n = arr.len(env)?;
+        let mut found = false;
+        for i in 0..n {
+            let d = arr.get_element(env, i)?;
+            let t = env.call_method(&d, jni_str!("getType"), jni_sig!("()I"), &[])?.i()?;
+            env.delete_local_ref(d);
+            if HARICI.contains(&t) {
+                found = true;
+                break;
+            }
+        }
+        Ok(found)
+    })
+}
+
+/// Medya tarayıcısına dosyaları yeniden taratır (silinenler MediaStore'dan düşer)
+pub fn scan_files(paths: &[String]) {
+    if paths.is_empty() {
+        return;
+    }
+    with_activity(|env, act| {
+        let arr = env.new_object_array(paths.len() as i32, jni_str!("java/lang/String"), JObject::null())?;
+        for (i, p) in paths.iter().enumerate() {
+            let s: JString = env.new_string(p)?;
+            arr.set_element(env, i, &s)?;
+        }
+        env.call_static_method(
+            jni_str!("android/media/MediaScannerConnection"),
+            jni_str!("scanFile"),
+            jni_sig!("(Landroid/content/Context;[Ljava/lang/String;[Ljava/lang/String;Landroid/media/MediaScannerConnection$OnScanCompletedListener;)V"),
+            &[act.into(), JValue::Object(&arr), JValue::Object(&JObject::null()), JValue::Object(&JObject::null())],
+        )?;
+        Ok(())
+    });
+}
+
 /// Geri tuşu: uygulamayı kapatmadan arka plana al (müzik sürsün)
 pub fn move_to_back() {
     with_activity(|env, act| {

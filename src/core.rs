@@ -556,6 +556,96 @@ impl Core {
         }
     }
 
+    // ------------------------------------------------ şarkı silme
+
+    /// Dosyaları telefondan sil; kitaplık, kuyruk, listeler ve istatistiklerden çıkar.
+    /// İzin yoksa izin sayfasını açar ve false döner (onay penceresi açık kalır).
+    pub fn delete_tracks(&self, paths: &[String]) -> bool {
+        if paths.is_empty() {
+            return true;
+        }
+        if !crate::platform::has_all_files_access() {
+            crate::platform::request_all_files_access();
+            self.ctrl.lock().unwrap().toast("Silmek için \"Tüm dosyalara erişim\" iznini aç, sonra tekrar Sil'e bas.");
+            return false;
+        }
+        // çalan şarkı silinmez (motor dosyayı okuyor)
+        let cur = self.status().path.lock().unwrap().clone();
+        let loaded = self.status().loaded.load(Relaxed);
+        let mut silinen: HashSet<String> = HashSet::new();
+        let mut atlanan = 0usize;
+        let mut hata: Option<String> = None;
+        for p in paths {
+            if loaded && *p == cur {
+                atlanan += 1;
+                continue;
+            }
+            match fs::remove_file(p) {
+                Ok(()) => {
+                    silinen.insert(p.clone());
+                }
+                // dosya zaten yoksa kitaplıktan yine de çıkar
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                    silinen.insert(p.clone());
+                }
+                Err(e) => {
+                    log::warn!("silinemedi {p}: {e}");
+                    hata.get_or_insert(e.to_string());
+                }
+            }
+        }
+        if !silinen.is_empty() {
+            {
+                let mut lib = self.lib.write().unwrap();
+                lib.tracks.retain(|t| !silinen.contains(&t.path));
+                lib.rebuild();
+                library::save_cache(&self.data_dir, &lib.tracks);
+            }
+            self.lib_version.fetch_add(1, Relaxed);
+            let mut ctrl = self.ctrl.lock().unwrap();
+            let mut i = 0;
+            while i < ctrl.queue.len() {
+                if silinen.contains(&ctrl.queue[i]) && i != ctrl.pos {
+                    ctrl.queue.remove(i);
+                    if i < ctrl.pos {
+                        ctrl.pos -= 1;
+                    }
+                } else {
+                    i += 1;
+                }
+            }
+            for l in ctrl.playlists.values_mut() {
+                l.retain(|p| !silinen.contains(p));
+            }
+            ctrl.stats.retain(|p, _| !silinen.contains(p));
+            ctrl.dirty = true;
+            self.update_next(&mut ctrl);
+            drop(ctrl);
+            // medya kitaplığı (diğer uygulamalar) silinen dosyaları unutsun
+            crate::platform::scan_files(&silinen.iter().cloned().collect::<Vec<_>>());
+        }
+        let n = silinen.len();
+        let mut msg = match n {
+            0 => String::new(),
+            1 => "Şarkı silindi".to_string(),
+            _ => format!("{n} şarkı silindi"),
+        };
+        if atlanan > 0 {
+            if !msg.is_empty() {
+                msg.push_str(". ");
+            }
+            msg.push_str("Çalan şarkı silinmedi; önce başka şarkıya geç");
+        }
+        if let Some(e) = hata {
+            if !msg.is_empty() {
+                msg.push_str(". ");
+            }
+            msg.push_str(&format!("{} dosya silinemedi: {e}", paths.len() - n - atlanan));
+        }
+        self.ctrl.lock().unwrap().toast(msg);
+        true
+    }
+
     pub fn set_theme(&self, tema: u8, vurgu: u8) {
         let mut ctrl = self.ctrl.lock().unwrap();
         ctrl.tema = tema;

@@ -642,7 +642,7 @@ pub fn post(title: &str, text: &str, playing: bool, dur_ms: i64, pos_ms: i64, co
         env.call_method(&b, jni_str!("setShowWhen"), jni_sig!("(Z)Landroid/app/Notification$Builder;"), &[JValue::Bool(false)])?;
         env.call_method(&b, jni_str!("setOnlyAlertOnce"), jni_sig!("(Z)Landroid/app/Notification$Builder;"), &[JValue::Bool(true)])?;
         env.call_method(&b, jni_str!("setVisibility"), jni_sig!("(I)Landroid/app/Notification$Builder;"), &[JValue::Int(1)])?;
-        env.call_method(&b, jni_str!("setColor"), jni_sig!("(I)Landroid/app/Notification$Builder;"), &[JValue::Int(0xFFFF8A5Cu32 as i32)])?;
+        env.call_method(&b, jni_str!("setColor"), jni_sig!("(I)Landroid/app/Notification$Builder;"), &[JValue::Int(0xFFA6E35Bu32 as i32)])?;
         // bildirime dokununca uygulamayı aç
         let pm = env.call_method(&s, jni_str!("getPackageManager"), jni_sig!("()Landroid/content/pm/PackageManager;"), &[])?.l()?;
         let pkg = env.new_string("com.ugur.ahenk")?;
