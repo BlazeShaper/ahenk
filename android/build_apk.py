@@ -150,7 +150,7 @@ DRAWABLE_FILES = [("icon", "res/drawable/icon.xml"), ("ic_bildirim", "res/drawab
                   ("ikon_on", "res/drawable/ikon_on.png"), ("ikon_arka", "res/drawable/ikon_arka.png")]
 DRAWABLES = [d for d, _ in DRAWABLE_FILES]
 STYLE_ID = 0x7F020000  # @style/AhenkTema
-BG = 0xFF0C0E0C
+BG = 0xFF0F0C17
 T_COLOR = 0x1C
 THEME_PARENT = 0x0103022E  # Theme.Material.NoActionBar
 THEME_ITEMS = [  # (attr id, type, data)  — sıralı olmalı

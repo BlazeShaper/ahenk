@@ -2,6 +2,7 @@
 
 mod analysis;
 mod core;
+mod dil;
 mod engine;
 mod library;
 mod platform;

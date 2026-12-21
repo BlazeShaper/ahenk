@@ -619,7 +619,7 @@ pub fn post(title: &str, text: &str, playing: bool, dur_ms: i64, pos_ms: i64, co
         let nm_name = env.new_string("notification")?;
         let nm = env.call_method(&s, jni_str!("getSystemService"), jni_sig!("(Ljava/lang/String;)Ljava/lang/Object;"), &[(&nm_name).into()])?.l()?;
         let cid = env.new_string(CHANNEL)?;
-        let cname = env.new_string("Çalan şarkı")?;
+        let cname = env.new_string(crate::dil::t("Çalan şarkı"))?;
         let ch = env.new_object(
             jni_str!("android/app/NotificationChannel"),
             jni_sig!("(Ljava/lang/String;Ljava/lang/CharSequence;I)V"),
@@ -642,7 +642,7 @@ pub fn post(title: &str, text: &str, playing: bool, dur_ms: i64, pos_ms: i64, co
         env.call_method(&b, jni_str!("setShowWhen"), jni_sig!("(Z)Landroid/app/Notification$Builder;"), &[JValue::Bool(false)])?;
         env.call_method(&b, jni_str!("setOnlyAlertOnce"), jni_sig!("(Z)Landroid/app/Notification$Builder;"), &[JValue::Bool(true)])?;
         env.call_method(&b, jni_str!("setVisibility"), jni_sig!("(I)Landroid/app/Notification$Builder;"), &[JValue::Int(1)])?;
-        env.call_method(&b, jni_str!("setColor"), jni_sig!("(I)Landroid/app/Notification$Builder;"), &[JValue::Int(0xFFA6E35Bu32 as i32)])?;
+        env.call_method(&b, jni_str!("setColor"), jni_sig!("(I)Landroid/app/Notification$Builder;"), &[JValue::Int(0xFFFF8A5Cu32 as i32)])?;
         // bildirime dokununca uygulamayı aç
         let pm = env.call_method(&s, jni_str!("getPackageManager"), jni_sig!("()Landroid/content/pm/PackageManager;"), &[])?.l()?;
         let pkg = env.new_string("com.ugur.ahenk")?;
@@ -659,10 +659,10 @@ pub fn post(title: &str, text: &str, playing: bool, dur_ms: i64, pos_ms: i64, co
             env.call_method(&b, jni_str!("setContentIntent"), jni_sig!("(Landroid/app/PendingIntent;)Landroid/app/Notification$Builder;"), &[(&pi).into()])?;
         }
         // düğmeler
-        let a1 = action(env, &s, c, IC_PREV, "Önceki", "ahenk.ONCEKI", 1)?;
-        let a2 = if playing { action(env, &s, c, IC_PAUSE, "Duraklat", "ahenk.OYNAT", 2)? } else { action(env, &s, c, IC_PLAY, "Çal", "ahenk.OYNAT", 2)? };
-        let a3 = action(env, &s, c, IC_NEXT, "Sonraki", "ahenk.SONRAKI", 3)?;
-        let a4 = action(env, &s, c, IC_CLOSE, "Kapat", "ahenk.KAPAT", 4)?;
+        let a1 = action(env, &s, c, IC_PREV, crate::dil::t("Önceki"), "ahenk.ONCEKI", 1)?;
+        let a2 = if playing { action(env, &s, c, IC_PAUSE, crate::dil::t("Duraklat"), "ahenk.OYNAT", 2)? } else { action(env, &s, c, IC_PLAY, crate::dil::t("Çal"), "ahenk.OYNAT", 2)? };
+        let a3 = action(env, &s, c, IC_NEXT, crate::dil::t("Sonraki"), "ahenk.SONRAKI", 3)?;
+        let a4 = action(env, &s, c, IC_CLOSE, crate::dil::t("Kapat"), "ahenk.KAPAT", 4)?;
         for a in [&a1, &a2, &a3, &a4] {
             env.call_method(&b, jni_str!("addAction"), jni_sig!("(Landroid/app/Notification$Action;)Landroid/app/Notification$Builder;"), &[a.into()])?;
         }

@@ -11,7 +11,9 @@ use std::sync::{Arc, Mutex, OnceLock, RwLock};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use crate::engine::{Cmd, Engine, Event, Spec};
+use crate::dil::{sarki, t};
 use crate::library::{self, Track};
+use crate::tf;
 
 pub const SKIM_SECS: f64 = 15.0;
 
@@ -25,9 +27,9 @@ pub enum Mode {
 impl Mode {
     pub fn name(self) -> &'static str {
         match self {
-            Mode::Sirali => "Sıralı",
-            Mode::Karisik => "Karışık",
-            Mode::Akis => "Akış",
+            Mode::Sirali => t("Sıralı"),
+            Mode::Karisik => t("Karışık"),
+            Mode::Akis => t("Akış"),
         }
     }
     fn code(self) -> &'static str {
@@ -56,9 +58,9 @@ pub enum Tekrar {
 impl Tekrar {
     pub fn name(self) -> &'static str {
         match self {
-            Tekrar::Kapali => "Tekrar kapalı",
-            Tekrar::Tumu => "Tümünü tekrarla",
-            Tekrar::Tek => "Bu şarkıyı tekrarla",
+            Tekrar::Kapali => t("Tekrar kapalı"),
+            Tekrar::Tumu => t("Tümünü tekrarla"),
+            Tekrar::Tek => t("Bu şarkıyı tekrarla"),
         }
     }
     fn code(self) -> &'static str {
@@ -142,6 +144,8 @@ pub struct Ctrl {
     /// 0 koyu, 1 AMOLED, 2 açık
     pub tema: u8,
     pub vurgu: u8,
+    /// 0 = telefonun dili, 1 = Türkçe, 2 = English
+    pub dil: u8,
     pub xfade: f32,
     pub normalize: bool,
     pub stats: HashMap<String, Stat>,
@@ -212,6 +216,7 @@ pub fn core(data_dir: PathBuf) -> Arc<Core> {
             playlists: load_playlists(&data_dir),
             tema: 0,
             vurgu: 0,
+            dil: 0,
             xfade: 4.0,
             normalize: true,
             stats: load_stats(&data_dir),
@@ -222,6 +227,7 @@ pub fn core(data_dir: PathBuf) -> Arc<Core> {
             toast: None,
         };
         let saved_pos = load_state(&data_dir, &mut ctrl);
+        crate::dil::uygula(ctrl.dil);
         let c = Arc::new(Core {
             engine,
             lib: RwLock::new(lib),
@@ -382,7 +388,7 @@ impl Core {
         ctrl.queue = vec![path.to_string()];
         ctrl.pos = 0;
         self.load_current(&mut ctrl, true);
-        ctrl.toast("Akış modu: her parça bir öncekine en yakın sesle devam eder");
+        ctrl.toast(t("Akış modu: her parça bir öncekine en yakın sesle devam eder"));
     }
 
     /// Haritada çizilen yol boyunca yolculuk
@@ -397,7 +403,7 @@ impl Core {
         ctrl.queue = paths;
         ctrl.pos = 0;
         self.load_current(&mut ctrl, true);
-        ctrl.toast(format!("Yolculuk: {n} parça çizdiğin rotayı izleyecek"));
+        ctrl.toast(tf!("Yolculuk: {n} parça çizdiğin rotayı izleyecek", "Journey: {n} songs will follow the route you drew"));
     }
 
     /// Hızlı Tur: her parçanın en yoğun 15 saniyesi
@@ -414,7 +420,7 @@ impl Core {
         ctrl.pos = 0;
         self.engine.send(Cmd::Crossfade(2.5));
         self.load_current(&mut ctrl, true);
-        ctrl.toast("Hızlı Tur: her şarkının en canlı 15 saniyesi. Beğendiğinde \"Tamamını dinle\"ye bas.");
+        ctrl.toast(t("Hızlı Tur: her şarkının en canlı 15 saniyesi. Beğendiğinde \"Tamamını dinle\"ye bas."));
     }
 
     pub fn stop_skim_keep_playing(&self) {
@@ -456,7 +462,7 @@ impl Core {
         }
         let mut ctrl = self.ctrl.lock().unwrap();
         if ctrl.playlists.contains_key(&name) {
-            ctrl.toast("Bu adda bir liste zaten var");
+            ctrl.toast(t("Bu adda bir liste zaten var"));
             return false;
         }
         ctrl.playlists.insert(name, vec![]);
@@ -476,7 +482,7 @@ impl Core {
             }
         };
         ctrl.dirty = true;
-        ctrl.toast(if added { format!("\"{name}\" listesine eklendi") } else { format!("Zaten \"{name}\" listesinde") });
+        ctrl.toast(if added { tf!("\"{name}\" listesine eklendi", "Added to \"{name}\"") } else { tf!("Zaten \"{name}\" listesinde", "Already in \"{name}\"") });
     }
 
     pub fn remove_from_playlist(&self, name: &str, idx: usize) {
@@ -493,7 +499,7 @@ impl Core {
         let mut ctrl = self.ctrl.lock().unwrap();
         ctrl.playlists.remove(name);
         ctrl.dirty = true;
-        ctrl.toast(format!("\"{name}\" silindi"));
+        ctrl.toast(tf!("\"{name}\" silindi", "\"{name}\" deleted"));
     }
 
     pub fn save_queue_as(&self, name: &str) {
@@ -506,7 +512,7 @@ impl Core {
         let n = q.len();
         ctrl.playlists.insert(name.clone(), q);
         ctrl.dirty = true;
-        ctrl.toast(format!("Kuyruk \"{name}\" olarak kaydedildi ({n} şarkı)"));
+        ctrl.toast(tf!("Kuyruk \"{name}\" olarak kaydedildi ({})", "Queue saved as \"{name}\" ({})", sarki(n)));
     }
 
     // ------------------------------------------------ etiket düzenleme
@@ -514,12 +520,12 @@ impl Core {
     /// Etiketleri dosyaya yaz; izin yoksa izin sayfasını açar ve false döner
     pub fn edit_tags(&self, path: &str, title: &str, artist: &str, album: &str) -> bool {
         if *self.status().path.lock().unwrap() == path && self.status().loaded.load(Relaxed) {
-            self.ctrl.lock().unwrap().toast("Çalan şarkının etiketi düzenlenemez; önce başka şarkıya geç.");
+            self.ctrl.lock().unwrap().toast(t("Çalan şarkının etiketi düzenlenemez; önce başka şarkıya geç."));
             return false;
         }
         if !crate::platform::has_all_files_access() {
             crate::platform::request_all_files_access();
-            self.ctrl.lock().unwrap().toast("Dosyaya yazmak için \"Tüm dosyalara erişim\" iznini aç, sonra tekrar Kaydet'e bas.");
+            self.ctrl.lock().unwrap().toast(t("Dosyaya yazmak için \"Tüm dosyalara erişim\" iznini aç, sonra tekrar Kaydet'e bas."));
             return false;
         }
         match library::write_tags(path, title, artist, album) {
@@ -546,11 +552,11 @@ impl Core {
                     library::save_cache(&self.data_dir, &lib.tracks);
                 }
                 self.lib_version.fetch_add(1, Relaxed);
-                self.ctrl.lock().unwrap().toast("Etiketler kaydedildi");
+                self.ctrl.lock().unwrap().toast(t("Etiketler kaydedildi"));
                 true
             }
             Err(e) => {
-                self.ctrl.lock().unwrap().toast(format!("Kaydedilemedi: {e}"));
+                self.ctrl.lock().unwrap().toast(tf!("Kaydedilemedi: {e}", "Couldn't save: {e}"));
                 false
             }
         }
@@ -566,7 +572,7 @@ impl Core {
         }
         if !crate::platform::has_all_files_access() {
             crate::platform::request_all_files_access();
-            self.ctrl.lock().unwrap().toast("Silmek için \"Tüm dosyalara erişim\" iznini aç, sonra tekrar Sil'e bas.");
+            self.ctrl.lock().unwrap().toast(t("Silmek için \"Tüm dosyalara erişim\" iznini aç, sonra tekrar Sil'e bas."));
             return false;
         }
         // çalan şarkı silinmez (motor dosyayı okuyor)
@@ -627,23 +633,30 @@ impl Core {
         let n = silinen.len();
         let mut msg = match n {
             0 => String::new(),
-            1 => "Şarkı silindi".to_string(),
-            _ => format!("{n} şarkı silindi"),
+            1 => t("Şarkı silindi").to_string(),
+            _ => tf!("{n} şarkı silindi", "{n} songs deleted"),
         };
         if atlanan > 0 {
             if !msg.is_empty() {
                 msg.push_str(". ");
             }
-            msg.push_str("Çalan şarkı silinmedi; önce başka şarkıya geç");
+            msg.push_str(t("Çalan şarkı silinmedi; önce başka şarkıya geç"));
         }
         if let Some(e) = hata {
             if !msg.is_empty() {
                 msg.push_str(". ");
             }
-            msg.push_str(&format!("{} dosya silinemedi: {e}", paths.len() - n - atlanan));
+            msg.push_str(&tf!("{} dosya silinemedi: {e}", "{} files couldn't be deleted: {e}", paths.len() - n - atlanan));
         }
         self.ctrl.lock().unwrap().toast(msg);
         true
+    }
+
+    pub fn set_language(&self, dil: u8) {
+        let mut ctrl = self.ctrl.lock().unwrap();
+        ctrl.dil = dil;
+        ctrl.dirty = true;
+        crate::dil::uygula(dil);
     }
 
     pub fn set_theme(&self, tema: u8, vurgu: u8) {
@@ -659,14 +672,14 @@ impl Core {
     pub fn auto_categories(&self) -> Vec<(String, String, String)> {
         let ctrl = self.ctrl.lock().unwrap();
         let mut v = vec![
-            ("akis".to_string(), "Akış".to_string(), "Rastgele bir şarkıdan benzer sesle sonsuz".to_string()),
-            ("kat:son".into(), "Son eklenenler".into(), String::new()),
-            ("kat:fav".into(), "Favoriler".into(), String::new()),
-            ("kat:cok".into(), "En çok çalınanlar".into(), String::new()),
-            ("kat:tum".into(), "Tüm şarkılar".into(), String::new()),
+            ("akis".to_string(), t("Akış").to_string(), t("Rastgele bir şarkıdan benzer sesle sonsuz").to_string()),
+            ("kat:son".into(), t("Son eklenenler").into(), String::new()),
+            ("kat:fav".into(), t("Favoriler").into(), String::new()),
+            ("kat:cok".into(), t("En çok çalınanlar").into(), String::new()),
+            ("kat:tum".into(), t("Tüm şarkılar").into(), String::new()),
         ];
         for (name, items) in &ctrl.playlists {
-            v.push((format!("liste:{name}"), name.clone(), format!("{} şarkı", items.len())));
+            v.push((format!("liste:{name}"), name.clone(), sarki(items.len())));
         }
         v
     }
@@ -771,7 +784,7 @@ impl Core {
         ctrl.queue.insert(at, path.to_string());
         ctrl.dirty = true;
         self.update_next(&mut ctrl);
-        ctrl.toast("Sıradaki olarak eklendi");
+        ctrl.toast(t("Sıradaki olarak eklendi"));
     }
 
     /// Kuyruğun sonuna ekle
@@ -785,7 +798,7 @@ impl Core {
         ctrl.queue.push(path.to_string());
         ctrl.dirty = true;
         self.update_next(&mut ctrl);
-        ctrl.toast("Kuyruğa eklendi");
+        ctrl.toast(t("Kuyruğa eklendi"));
     }
 
     /// Kuyruktaki bir parçaya atla
@@ -1003,8 +1016,8 @@ impl Core {
         self.engine.send(Cmd::Sleep(mins.map(|m| m as f64 * 60.0)));
         let mut ctrl = self.ctrl.lock().unwrap();
         match mins {
-            Some(m) => ctrl.toast(format!("Uyku yolculuğu: {m} dk. Müzik yavaşça kısılıp uzaklaşacak.")),
-            None => ctrl.toast("Uyku zamanlayıcısı kapatıldı"),
+            Some(m) => ctrl.toast(tf!("Uyku yolculuğu: {m} dk. Müzik yavaşça kısılıp uzaklaşacak.", "Sleep journey: {m} min. The music will slowly fade and drift away.")),
+            None => ctrl.toast(t("Uyku zamanlayıcısı kapatıldı")),
         }
     }
 
@@ -1149,12 +1162,12 @@ impl Core {
             Event::Failed(path, e) => {
                 log::warn!("çalınamadı: {path}: {e}");
                 let name = std::path::Path::new(&path).file_name().map(|s| s.to_string_lossy().to_string()).unwrap_or_default();
-                self.ctrl.lock().unwrap().toast(format!("Çalınamadı: {name}"));
+                self.ctrl.lock().unwrap().toast(tf!("Çalınamadı: {name}", "Couldn't play: {name}"));
                 // bir sonrakine geç (hepsi açılamıyorsa sonsuza dek deneme)
                 let n = FAILS.fetch_add(1, Relaxed) + 1;
                 let limit = self.ctrl.lock().unwrap().queue.len().clamp(1, 20) as u32;
                 if n > limit {
-                    self.ctrl.lock().unwrap().toast("Şarkılar çalınamıyor; çalma durduruldu");
+                    self.ctrl.lock().unwrap().toast(t("Şarkılar çalınamıyor; çalma durduruldu"));
                     return;
                 }
                 std::thread::sleep(Duration::from_millis(200));
@@ -1164,7 +1177,7 @@ impl Core {
                 let mut ctrl = self.ctrl.lock().unwrap();
                 if ctrl.skim {
                     ctrl.skim = false;
-                    ctrl.toast("Hızlı Tur bitti");
+                    ctrl.toast(t("Hızlı Tur bitti"));
                     self.engine.send(Cmd::Crossfade(ctrl.xfade));
                     return;
                 }
@@ -1199,7 +1212,7 @@ impl Core {
                 self.load_current(&mut ctrl, true);
             }
             Event::SleepDone => {
-                self.ctrl.lock().unwrap().toast("İyi uykular 🌙");
+                self.ctrl.lock().unwrap().toast(t("İyi uykular 🌙"));
             }
         }
     }
@@ -1277,7 +1290,7 @@ impl Core {
         ctrl.dirty = false;
         let pos = self.status().pos();
         let mut s = format!(
-            "mod={}\nxfade={}\nnorm={}\ntekrar={}\neq={}\neqad={}\ntema={}\nvurgu={}\npos={}\nsaniye={:.1}\n",
+            "mod={}\nxfade={}\nnorm={}\ntekrar={}\neq={}\neqad={}\ntema={}\nvurgu={}\ndil={}\npos={}\nsaniye={:.1}\n",
             ctrl.mode.code(),
             ctrl.xfade,
             ctrl.normalize as u8,
@@ -1286,6 +1299,7 @@ impl Core {
             ctrl.eq_preset,
             ctrl.tema,
             ctrl.vurgu,
+            ctrl.dil,
             ctrl.pos,
             pos
         );
@@ -1356,6 +1370,7 @@ fn load_state(dir: &std::path::Path, ctrl: &mut Ctrl) -> f64 {
             "eqad" => ctrl.eq_preset = v.to_string(),
             "tema" => ctrl.tema = v.parse().unwrap_or(0),
             "vurgu" => ctrl.vurgu = v.parse().unwrap_or(0),
+            "dil" => ctrl.dil = v.parse().unwrap_or(0),
             "pos" => ctrl.pos = v.parse().unwrap_or(0),
             "saniye" => secs = v.parse().unwrap_or(0.0),
             "q" => ctrl.queue.push(v.to_string()),

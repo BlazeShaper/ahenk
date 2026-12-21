@@ -111,6 +111,18 @@ pub fn request_all_files_access() {
     });
 }
 
+/// Telefonun dil kodu ("tr", "en", ...)
+pub fn system_language() -> Option<String> {
+    with_activity(|env, _| {
+        let loc = env
+            .call_static_method(jni_str!("java/util/Locale"), jni_str!("getDefault"), jni_sig!("()Ljava/util/Locale;"), &[])?
+            .l()?;
+        let l = env.call_method(&loc, jni_str!("getLanguage"), jni_sig!("()Ljava/lang/String;"), &[])?.l()?;
+        let l: JString = unsafe { JString::from_raw(env, l.into_raw()) };
+        l.try_to_string(env)
+    })
+}
+
 /// Kulaklık / Bluetooth / USB gibi harici bir ses çıkışı bağlı mı (None: sorgulanamadı)
 pub fn has_external_output() -> Option<bool> {
     // AudioDeviceInfo.TYPE_*: kablolu kulaklık 3/4, hat 5/6, BT SCO 7, BT A2DP 8, HDMI 9, USB 11/12/22,
