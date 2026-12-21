@@ -1,0 +1,1 @@
+Sıradaki şarkıyı sesine göre seçen müzik çalar. Rust ile yazıldı.

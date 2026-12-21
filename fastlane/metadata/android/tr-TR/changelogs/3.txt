@@ -1,0 +1,4 @@
+- Kulaklık ve Bluetooth ile devam ekran kapalıyken de çalışıyor
+- Kitaplıktan şarkı silme
+- İngilizce dil desteği
+- Yeni uyarlanabilir ikon

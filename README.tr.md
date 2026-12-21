@@ -91,3 +91,7 @@ Gereksinim: Android 9 (API 28)+, arm64. Samsung Galaxy A57 / Android 17 üzerind
 
 - **winit 0.30.13** — Android'de etkinlik yok edilince ana döngüden çıkılır ve aynı süreçte yeni `EventLoop` kurulmasına izin verilir (müzik arka planda çalarken uygulama kapatılıp yeniden açılabilsin diye).
 - **eframe 0.38.0** — Askıya alınmış (penceresiz) durumda kapanırken oluşan `winit window doesn't exist` paniği giderildi.
+
+## Lisans
+
+[MIT](LICENSE)

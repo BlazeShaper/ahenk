@@ -1,0 +1,1 @@
+Music player that picks the next song by how it sounds. Written in Rust.

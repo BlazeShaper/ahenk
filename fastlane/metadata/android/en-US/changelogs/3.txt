@@ -1,0 +1,4 @@
+- Headset and Bluetooth resume works with the screen off
+- Delete songs from the library
+- English language
+- New adaptive icon

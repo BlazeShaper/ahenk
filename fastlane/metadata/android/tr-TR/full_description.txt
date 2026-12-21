@@ -1,0 +1,10 @@
+Ahenk, telefonundaki müzik dosyaları için çevrimdışı bir müzik çalar. Her şarkı enerji, parlaklık ve tempo açısından analiz edilir; başka çalarlarda olmayan özellikler bu analize dayanır:
+
+<b>Ses Haritası</b>: her şarkı, sakinden enerjiğe ve koyudan parlağa uzanan bir haritada bir nokta. Bir noktaya dokun oradan başlasın ya da parmağınla rota çiz, rotadaki şarkılar sırayla çalsın.
+<b>Akış</b>: rastgele karıştırma yerine sıradaki şarkı, çalana sesçe en yakın olan olur. Sık atladığın şarkılar daha az seçilir.
+<b>Hızlı Tur</b>: kitaplığını her şarkının en canlı 15 saniyesiyle gez.
+<b>Uyku yolculuğu</b>: süre dolarken tizler yavaşça silinir, müzik başka bir odaya uzaklaşıyormuş gibi kısılır.
+
+Ayrıca: boşluksuz çalma ve çapraz geçiş, ses seviyesi eşitleme, 5 bantlı ekolayzer, tekrar modları, çalma listeleri, etiket düzenleme, şarkı silme, kilit ekranı ve Bluetooth kulaklık kontrolleri, Android Auto, koyu / AMOLED / açık tema, Türkçe ve İngilizce.
+
+Dosyaların cihazdan hiçbir yere gönderilmez. Arayüz ve ses motoru dahil uygulamanın tamamı Rust ile yazıldı.

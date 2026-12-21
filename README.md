@@ -92,3 +92,7 @@ The first build creates the signing key `android/ahenk_key.pem` (not committed).
 - **winit 0.30.13**: on Android, the main loop exits when the activity is destroyed, and a new `EventLoop` can be created in the same process (so the app can be closed and reopened while music keeps playing in the background).
 - **eframe 0.38.0**: fixes the `winit window doesn't exist` panic when shutting down while suspended (windowless).
 - **ndk-context**: lets the activity set the Android context again after the service has cold-started the process from a media button.
+
+## License
+
+[MIT](LICENSE)

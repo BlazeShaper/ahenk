@@ -1,0 +1,10 @@
+Ahenk is an offline music player for the files on your phone. Every song is analyzed for energy, brightness and tempo, and that analysis drives the features you won't find elsewhere:
+
+<b>Sound Map</b>: every song is a dot on a 2D map, from calm to energetic and dark to bright. Tap a dot to start from there, or draw a route with your finger and the songs along it play in order.
+<b>Flow</b>: instead of random shuffle, the next song is the one that sounds closest to the current one. Songs you often skip are picked less.
+<b>Quick Tour</b>: browse your library through each song's liveliest 15 seconds.
+<b>Sleep journey</b>: when the timer runs out, the highs slowly melt away as if the music were drifting into another room.
+
+Also: gapless playback and crossfade, loudness normalization, 5-band equalizer, repeat modes, playlists, tag editing, deleting songs, lock screen and Bluetooth headset controls, Android Auto, dark / AMOLED / light themes, English and Turkish.
+
+Your files never leave the device. The whole app, including the UI and the audio engine, is written in Rust.
